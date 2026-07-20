@@ -36,18 +36,22 @@
     "dev": "ts-node-dev --respawn --transpile-only src/exemple/index.ts",
     "start": "node ./build/src/index.js",
     "build": "npx tsc",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "test": "jest"
   },
   "dependencies": {
-    "express": "^4.21.0",
-    "reflect-metadata": "^0.2.2",
-    "tsyringe": "^4.10.0"
+    "express": "^4.0.0",
+    "reflect-metadata": "^0.1.0",
+    "tsyringe": "^4.0.0"
   },
   "devDependencies": {
     "@trivago/prettier-plugin-sort-imports": "^4.3.0",
     "@types/express": "^4.17.21",
+    "@types/jest": "^30.0.0",
     "@types/node": "^22.5.5",
+    "jest": "^30.4.2",
     "prettier": "^3.3.3",
+    "ts-jest": "^29.4.11",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.6.2"
   },

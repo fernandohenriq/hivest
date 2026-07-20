@@ -3,7 +3,7 @@ import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AppModule } from './module';
 
-describe('AppModule Provider Inheritance and Deduplication', () => {
+describe('AppModule Provider Isolation and Inheritance', () => {
   beforeEach(() => {
     // Clear all tsyringe registrations to start fresh
     container.reset();
@@ -11,9 +11,6 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
   });
 
   it('should register each provider exactly once when bootstrapping a module hierarchy', async () => {
-    // Spy on tsyringe container registration methods
-    const registerSingletonSpy = jest.spyOn(container, 'registerSingleton');
-
     class ParentService {}
     class ChildService {}
 
@@ -29,6 +26,10 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
       ],
       imports: [childModule]
     });
+
+    // Spy on registration methods of the container prototype to capture all child container registrations
+    const containerProto = Object.getPrototypeOf(parentModule.container);
+    const registerSingletonSpy = jest.spyOn(containerProto, 'registerSingleton');
 
     // Bootstrap the parent module
     await parentModule.bootstrap();
@@ -46,8 +47,8 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
     // Verify resolving works
-    const parentInstance = container.resolve('ParentService');
-    const childInstance = container.resolve('ChildService');
+    const parentInstance = parentModule.container.resolve('ParentService');
+    const childInstance = childModule.container.resolve('ChildService');
     expect(parentInstance).toBeInstanceOf(ParentService);
     expect(childInstance).toBeInstanceOf(ChildService);
   });
@@ -71,10 +72,104 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     await parentModule.bootstrap();
 
-    // The key 'ConfigService' should resolve to the child's implementation
-    const resolvedInstance = container.resolve('ConfigService');
-    expect(resolvedInstance).toBeInstanceOf(ChildOverrideValue);
-    expect(resolvedInstance).not.toBeInstanceOf(ParentValue);
+    // The key 'ConfigService' should resolve to the child's implementation in the child module's container
+    const childResolvedInstance = childModule.container.resolve('ConfigService');
+    expect(childResolvedInstance).toBeInstanceOf(ChildOverrideValue);
+    expect(childResolvedInstance).not.toBeInstanceOf(ParentValue);
+
+    // The parent module's container should still resolve to its own ParentValue (scope isolation)
+    const parentResolvedInstance = parentModule.container.resolve('ConfigService');
+    expect(parentResolvedInstance).toBeInstanceOf(ParentValue);
+    expect(parentResolvedInstance).not.toBeInstanceOf(ChildOverrideValue);
+  });
+
+  it('should allow child modules to inherit and resolve parent module providers', async () => {
+    class ParentService {}
+    class ChildService {}
+
+    const childModule = new AppModule({
+      providers: [
+        { key: 'ChildService', provide: ChildService }
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        { key: 'ParentService', provide: ParentService }
+      ],
+      imports: [childModule]
+    });
+
+    await parentModule.bootstrap();
+
+    // Child module should be able to resolve parent service (inheritance)
+    const childResolvedParent = childModule.container.resolve('ParentService');
+    expect(childResolvedParent).toBeInstanceOf(ParentService);
+  });
+
+  it('should prevent parent modules from resolving child module providers (isolation)', async () => {
+    class ParentService {}
+    class ChildService {}
+
+    const childModule = new AppModule({
+      providers: [
+        { key: 'ChildService', provide: ChildService }
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        { key: 'ParentService', provide: ParentService }
+      ],
+      imports: [childModule]
+    });
+
+    await parentModule.bootstrap();
+
+    // Parent module should NOT be able to resolve child service
+    expect(() => {
+      parentModule.container.resolve('ChildService');
+    }).toThrow();
+  });
+
+  it('should prevent sibling modules from accessing each other\'s private providers (encapsulation)', async () => {
+    class Sibling1Service {}
+    class Sibling2Service {}
+
+    const sibling1 = new AppModule({
+      providers: [
+        { key: 'Sibling1Service', provide: Sibling1Service }
+      ]
+    });
+
+    const sibling2 = new AppModule({
+      providers: [
+        { key: 'Sibling2Service', provide: Sibling2Service }
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [],
+      imports: [sibling1, sibling2]
+    });
+
+    await parentModule.bootstrap();
+
+    // Sibling 1 should resolve its own service
+    expect(sibling1.container.resolve('Sibling1Service')).toBeInstanceOf(Sibling1Service);
+
+    // Sibling 2 should resolve its own service
+    expect(sibling2.container.resolve('Sibling2Service')).toBeInstanceOf(Sibling2Service);
+
+    // Sibling 1 should NOT be able to resolve Sibling 2's service
+    expect(() => {
+      sibling1.container.resolve('Sibling2Service');
+    }).toThrow();
+
+    // Sibling 2 should NOT be able to resolve Sibling 1's service
+    expect(() => {
+      sibling2.container.resolve('Sibling1Service');
+    }).toThrow();
   });
 
   it('should correctly build unique providers list in getAllProviders() recursively', () => {

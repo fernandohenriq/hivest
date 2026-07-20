@@ -52,13 +52,13 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     expect(childInstance).toBeInstanceOf(ChildService);
   });
 
-  it('should allow a child module to override a parent provider and use the child version', async () => {
+  it('should allow a child module to override a parent provider and use the child version when override: true is set', async () => {
     class ParentValue {}
     class ChildOverrideValue {}
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +135,73 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  it('should throw ProviderCollisionError when a provider is already registered and override is not specified', async () => {
+    class DBService {}
+
+    const childModule = new AppModule({
+      providers: [
+        { key: 'Database', provide: DBService }
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        { key: 'Database', provide: DBService }
+      ],
+      imports: [childModule]
+    });
+
+    const { ProviderCollisionError } = require('./module');
+    await expect(parentModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow override when override: true is specified as an object property', async () => {
+    class OldDBService {}
+    class NewDBService {}
+
+    const childModule = new AppModule({
+      providers: [
+        { key: 'Database', provide: NewDBService, override: true }
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        { key: 'Database', provide: OldDBService }
+      ],
+      imports: [childModule]
+    });
+
+    await parentModule.bootstrap();
+
+    const resolved = container.resolve('Database');
+    expect(resolved).toBeInstanceOf(NewDBService);
+  });
+
+  it('should allow override when static override = true is defined on a class provider', async () => {
+    class OldDBService {}
+    class NewDBService {
+      static override = true;
+    }
+
+    const childModule = new AppModule({
+      providers: [
+        NewDBService
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        { key: 'NewDBService', provide: OldDBService }
+      ],
+      imports: [childModule]
+    });
+
+    await parentModule.bootstrap();
+
+    const resolved = container.resolve('NewDBService');
+    expect(resolved).toBeInstanceOf(NewDBService);
   });
 });

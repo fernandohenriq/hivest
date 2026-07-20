@@ -1,6 +1,6 @@
 import express from 'express';
 import 'reflect-metadata';
-import { container } from 'tsyringe';
+import { container as globalContainer, DependencyContainer } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
@@ -61,6 +61,7 @@ export class AppModule {
   private parentModule?: AppModule;
   private allProviders: AppProviderType[] = [];
   private eventManager: EventManager;
+  public container: DependencyContainer;
 
   constructor(
     readonly options: {
@@ -72,6 +73,7 @@ export class AppModule {
   ) {
     this.app.use(express.json());
     this.eventManager = new EventManager();
+    this.container = globalContainer.createChildContainer();
 
     // Initialize providers from options
     if (options.providers) {
@@ -136,19 +138,19 @@ export class AppModule {
   private registerProvider(provider: AppProviderType): void {
     if (provider instanceof Function) {
       // Class provider - register as singleton
-      container.registerSingleton(provider.name, provider);
+      this.container.registerSingleton(provider.name, provider);
     } else if ('useValue' in provider) {
       // Value provider - register as instance
-      container.registerInstance(provider.key, provider.useValue);
+      this.container.registerInstance(provider.key, provider.useValue);
     } else {
       // Smart provider - detect if provide is a class or value
       const provide = provider.provide;
       if (provide instanceof Function) {
         // It's a class
-        container.registerSingleton(provider.key, provide);
+        this.container.registerSingleton(provider.key, provide);
       } else {
         // It's a value
-        container.registerInstance(provider.key, provide);
+        this.container.registerInstance(provider.key, provide);
       }
     }
   }
@@ -249,9 +251,13 @@ export class AppModule {
    * Uses the Template Method pattern to process controllers consistently
    * Now automatically detects and processes middleware classes and error handlers
    */
-  private processControllers(controllers: AppControllerType[], modulePath: string): void {
+  private processControllers(
+    controllers: AppControllerType[],
+    modulePath: string,
+    targetApp: express.Application = this.app,
+  ): void {
     for (const controller of controllers) {
-      const controllerInstance = container.resolve(controller);
+      const controllerInstance = this.container.resolve(controller);
       const controllerPath = Reflect.getMetadata('controller:path', controller) || '';
       const items: ControllerItem[] = Reflect.getMetadata('controller:items', controller) || [];
 
@@ -275,7 +281,7 @@ export class AppModule {
         modulePath,
         controllerPath,
         controllerInstance,
-        app: this.app,
+        app: targetApp,
       };
 
       for (const item of items) {
@@ -333,6 +339,9 @@ export class AppModule {
       // Set this as parent for the imported module (Composite pattern)
       moduleInstance.parentModule = this;
 
+      // Create child container for the imported module inheriting from this container
+      moduleInstance.container = this.container.createChildContainer();
+
       // Share providers from parent to child module
       moduleInstance.shareParentProviders(this.allProviders);
 
@@ -361,7 +370,7 @@ export class AppModule {
       const importedPath = moduleInstance.options.path || '/';
       const fullModulePath = normalizePath(modulePath, importedPath);
 
-      this.processControllers(importedControllers, fullModulePath);
+      moduleInstance.processControllers(importedControllers, fullModulePath, this.app);
     }
   }
 

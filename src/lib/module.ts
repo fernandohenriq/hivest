@@ -24,6 +24,13 @@ export type AppProviderType =
   | { key: string; useValue: any }
   | (new (...args: any[]) => any);
 
+function getProviderKey(provider: AppProviderType): string {
+  if (provider instanceof Function) {
+    return provider.name;
+  }
+  return provider.key;
+}
+
 export type AppControllerType = new (...args: any[]) => { [key: string]: any };
 
 // Types for controller items metadata
@@ -90,15 +97,27 @@ export class AppModule {
    * Get all providers including parent module providers (recursive)
    * Uses the Composite pattern to gather providers from the module hierarchy
    */
-  private getAllProviders(): AppProviderType[] {
-    const providers = [...this.allProviders];
+  public getAllProviders(): AppProviderType[] {
+    const providersMap = new Map<string, AppProviderType>();
 
-    // Add parent module providers recursively
-    if (this.parentModule) {
-      providers.push(...this.parentModule.getAllProviders());
+    // Add local providers first (child overrides parent)
+    for (const provider of this.allProviders) {
+      const key = getProviderKey(provider);
+      providersMap.set(key, provider);
     }
 
-    return providers;
+    // Add parent module providers recursively if they don't override local ones
+    if (this.parentModule) {
+      const parentProviders = this.parentModule.getAllProviders();
+      for (const provider of parentProviders) {
+        const key = getProviderKey(provider);
+        if (!providersMap.has(key)) {
+          providersMap.set(key, provider);
+        }
+      }
+    }
+
+    return Array.from(providersMap.values());
   }
 
   /**
@@ -106,8 +125,8 @@ export class AppModule {
    * This allows child modules to access parent module providers
    */
   public shareParentProviders(parentProviders: AppProviderType[]): void {
-    // Add parent providers to this module's provider list
-    this.allProviders.push(...parentProviders);
+    // Intentionally empty to avoid duplicating providers in the tree.
+    // Provider propagation is handled recursively by getAllProviders().
   }
 
   /**
@@ -139,7 +158,7 @@ export class AppModule {
    * Uses the Strategy pattern to handle different provider types
    */
   public registerAllProviders(): void {
-    const allProviders = this.getAllProviders();
+    const allProviders = this.allProviders;
     for (const provider of allProviders) {
       this.registerProvider(provider);
     }

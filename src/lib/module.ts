@@ -20,9 +20,7 @@ function normalizePath(...paths: string[]): string {
 }
 
 export type AppProviderType =
-  | { key: string; provide: any }
-  | { key: string; useValue: any }
-  | (new (...args: any[]) => any);
+  { key: string; provide: any } | { key: string; useValue: any } | (new (...args: any[]) => any);
 
 function getProviderKey(provider: AppProviderType): string {
   if (provider instanceof Function) {
@@ -135,8 +133,9 @@ export class AppModule {
    */
   private registerProvider(provider: AppProviderType): void {
     if (provider instanceof Function) {
-      // Class provider - register as singleton
+      // Class provider - register string token as singleton and construct token as token pointing to string token
       container.registerSingleton(provider.name, provider);
+      container.register(provider, { useToken: provider.name });
     } else if ('useValue' in provider) {
       // Value provider - register as instance
       container.registerInstance(provider.key, provider.useValue);
@@ -144,8 +143,9 @@ export class AppModule {
       // Smart provider - detect if provide is a class or value
       const provide = provider.provide;
       if (provide instanceof Function) {
-        // It's a class
+        // It's a class - register string token as singleton and construct token as token pointing to string token
         container.registerSingleton(provider.key, provide);
+        container.register(provide, { useToken: provider.key });
       } else {
         // It's a value
         container.registerInstance(provider.key, provide);

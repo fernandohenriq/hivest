@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, ProviderCollisionError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -52,13 +52,13 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     expect(childInstance).toBeInstanceOf(ChildService);
   });
 
-  it('should allow a child module to override a parent provider and use the child version', async () => {
+  it('should allow a child module to override a parent provider and use the child version when override: true is provided', async () => {
     class ParentValue {}
     class ChildOverrideValue {}
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +135,82 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Provider Token Collision Protection', () => {
+    it('should throw ProviderCollisionError when two modules register the same provider token without override: true', async () => {
+      class DatabaseServiceA {}
+      class DatabaseServiceB {}
+
+      const childModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseServiceB }
+        ]
+      });
+
+      const parentModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseServiceA }
+        ],
+        imports: [childModule]
+      });
+
+      await expect(parentModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should NOT throw and allow override when object provider specifies override: true', async () => {
+      class DatabaseServiceA {}
+      class DatabaseServiceB {}
+
+      const childModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseServiceB, override: true }
+        ]
+      });
+
+      const parentModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseServiceA }
+        ],
+        imports: [childModule]
+      });
+
+      await expect(parentModule.bootstrap()).resolves.toBeDefined();
+      const resolved = container.resolve('Database');
+      expect(resolved).toBeInstanceOf(DatabaseServiceB);
+    });
+
+    it('should NOT throw and allow override when class provider specifies static override = true', async () => {
+      class Logger {
+        static override = true;
+      }
+
+      // First register 'Logger' manually/as other provider
+      container.registerInstance('Logger', { name: 'First' });
+
+      const module = new AppModule({
+        providers: [
+          Logger
+        ]
+      });
+
+      await expect(module.bootstrap()).resolves.toBeDefined();
+      const resolved = container.resolve('Logger');
+      expect(resolved).toBeInstanceOf(Logger);
+    });
+
+    it('should throw ProviderCollisionError when class provider is registered with duplicate name and no static override', async () => {
+      class DuplicateClass {}
+
+      container.registerInstance('DuplicateClass', { name: 'First' });
+
+      const module = new AppModule({
+        providers: [
+          DuplicateClass
+        ]
+      });
+
+      await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
   });
 });

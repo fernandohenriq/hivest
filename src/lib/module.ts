@@ -4,6 +4,14 @@ import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+    Object.setPrototypeOf(this, CircularDependencyError.prototype);
+  }
+}
+
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
@@ -29,6 +37,19 @@ function getProviderKey(provider: AppProviderType): string {
     return provider.name;
   }
   return provider.key;
+}
+
+function getModuleName(module: any, instantiatedModules?: Map<any, AppModule>): string {
+  if (module instanceof AppModule) {
+    return module.options.name || module.constructor.name;
+  }
+  if (instantiatedModules && instantiatedModules.has(module)) {
+    const inst = instantiatedModules.get(module)!;
+    if (inst.options?.name) {
+      return inst.options.name;
+    }
+  }
+  return module.name || 'UnknownModule';
 }
 
 export type AppControllerType = new (...args: any[]) => { [key: string]: any };
@@ -64,6 +85,7 @@ export class AppModule {
 
   constructor(
     readonly options: {
+      name?: string;
       path?: string;
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
@@ -366,10 +388,88 @@ export class AppModule {
   }
 
   /**
+   * Detect circular dependencies in the module hierarchy
+   */
+  public detectCircularDependencies(): void {
+    const visited = new Set<any>(); // keeps track of fully processed module classes or instances
+    const stack: any[] = []; // current DFS path (holds either class constructors or instances)
+    const instantiatedModules = new Map<any, AppModule>();
+
+    const getModuleInstance = (item: any): AppModule => {
+      if (item instanceof AppModule) {
+        return item;
+      }
+      if (instantiatedModules.has(item)) {
+        return instantiatedModules.get(item)!;
+      }
+      const instance = new item();
+      instantiatedModules.set(item, instance);
+      return instance;
+    };
+
+    const dfs = (current: any) => {
+      // Find if current (or its equivalent) is already in the stack
+      const existingIdx = stack.findIndex(item => {
+        if (item === current) return true;
+        // Check if one is class and the other is instance of that class
+        if (item instanceof AppModule && !(current instanceof AppModule)) {
+          // If item is a direct AppModule instance, only match if current is AppModule class
+          return item.constructor === current;
+        }
+        if (!(item instanceof AppModule) && current instanceof AppModule) {
+          return item === current.constructor;
+        }
+        if (item instanceof AppModule && current instanceof AppModule) {
+          // If they are subclasses of AppModule, they have different constructors.
+          // If they are both direct AppModule instances, we must only match if they are the same instance.
+          if (item.constructor === AppModule && current.constructor === AppModule) {
+            return false;
+          }
+          return item.constructor === current.constructor;
+        }
+        return false;
+      });
+
+      if (existingIdx !== -1) {
+        // Cycle detected!
+        // Gather the sequence starting from existingIdx to the current element in DFS
+        const cycle = [...stack.slice(existingIdx), current];
+        const name1 = getModuleName(cycle[0], instantiatedModules);
+        const name2 = getModuleName(cycle[1] || current, instantiatedModules);
+        throw new CircularDependencyError(`Circular dependency detected between ${name1} and ${name2}`);
+      }
+
+      stack.push(current);
+
+      try {
+        const instance = getModuleInstance(current);
+        const imports = instance.options.imports || [];
+
+        for (const imp of imports) {
+          const isVisited = visited.has(imp) ||
+            (imp instanceof AppModule && visited.has(imp.constructor)) ||
+            (!(imp instanceof AppModule) && Array.from(visited).some((v: any) => v instanceof AppModule && v.constructor === imp));
+
+          if (!isVisited) {
+            dfs(imp);
+          }
+        }
+      } finally {
+        stack.pop();
+        visited.add(current);
+      }
+    };
+
+    dfs(this);
+  }
+
+  /**
    * Bootstrap the application module
    * Orchestrates the entire initialization process using multiple patterns
    */
   async bootstrap() {
+    this.detectCircularDependencies();
+
     if (this.bootstrapped) return this;
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;

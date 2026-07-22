@@ -35,13 +35,13 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     // Check that 'ParentService' was registered exactly once
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === ParentService
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
     // Check that 'ChildService' was registered exactly once
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === ChildService
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
@@ -135,5 +135,71 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Native Class-Based Type Injection Support', () => {
+    it('should register class providers with both constructor token and string token as redirect', async () => {
+      class TestService {}
+
+      const module = new AppModule({
+        providers: [TestService]
+      });
+
+      await module.bootstrap();
+
+      // Resolve by constructor
+      const instByConstructor = container.resolve(TestService);
+      // Resolve by string name
+      const instByString = container.resolve<TestService>('TestService');
+
+      expect(instByConstructor).toBeInstanceOf(TestService);
+      expect(instByString).toBeInstanceOf(TestService);
+      expect(instByConstructor).toBe(instByString); // must be the exact same singleton instance
+    });
+
+    it('should allow simplified native constructor injection without @Inject decorator', async () => {
+      const { Injectable } = await import('./decorators');
+
+      @Injectable()
+      class DependencyService {}
+
+      @Injectable()
+      class ClientService {
+        constructor(public readonly dep: DependencyService) {}
+      }
+
+      const module = new AppModule({
+        providers: [DependencyService, ClientService]
+      });
+
+      await module.bootstrap();
+
+      const client = container.resolve(ClientService);
+      expect(client).toBeInstanceOf(ClientService);
+      expect(client.dep).toBeInstanceOf(DependencyService);
+
+      // Verify it's the same instance as resolved directly
+      const depDirect = container.resolve(DependencyService);
+      expect(client.dep).toBe(depDirect);
+    });
+
+    it('should also work for smart providers with class constructors', async () => {
+      class SmartService {}
+
+      const module = new AppModule({
+        providers: [
+          { key: 'CustomSmartKey', provide: SmartService }
+        ]
+      });
+
+      await module.bootstrap();
+
+      const instByConstructor = container.resolve(SmartService);
+      const instByString = container.resolve<SmartService>('CustomSmartKey');
+
+      expect(instByConstructor).toBeInstanceOf(SmartService);
+      expect(instByString).toBeInstanceOf(SmartService);
+      expect(instByConstructor).toBe(instByString);
+    });
   });
 });

@@ -19,9 +19,17 @@ function normalizePath(...paths: string[]): string {
   ); // Remove trailing slash, but keep root as '/'
 }
 
+export class ProviderCollisionError extends Error {
+  constructor(token: string) {
+    super(`Provider collision detected: Token '${token}' is already registered. If you intentionally want to override this provider, set the 'override: true' flag/property.`);
+    this.name = 'ProviderCollisionError';
+    Object.setPrototypeOf(this, ProviderCollisionError.prototype);
+  }
+}
+
 export type AppProviderType =
-  | { key: string; provide: any }
-  | { key: string; useValue: any }
+  | { key: string; provide: any; override?: boolean }
+  | { key: string; useValue: any; override?: boolean }
   | (new (...args: any[]) => any);
 
 function getProviderKey(provider: AppProviderType): string {
@@ -134,6 +142,23 @@ export class AppModule {
    * Supports class providers, value providers, and smart providers
    */
   private registerProvider(provider: AppProviderType): void {
+    const key = getProviderKey(provider);
+
+    let overrideAllowed = false;
+    if (provider instanceof Function) {
+      overrideAllowed = (provider as any).override === true;
+    } else {
+      if (provider.override === true) {
+        overrideAllowed = true;
+      } else if ('provide' in provider && provider.provide instanceof Function) {
+        overrideAllowed = (provider.provide as any).override === true;
+      }
+    }
+
+    if (container.isRegistered(key) && !overrideAllowed) {
+      throw new ProviderCollisionError(key);
+    }
+
     if (provider instanceof Function) {
       // Class provider - register as singleton
       container.registerSingleton(provider.name, provider);

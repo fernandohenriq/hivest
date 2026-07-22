@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +135,74 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Provider Collision Validation', () => {
+    it('should throw ProviderCollisionError if two providers with the same token are registered without override flag', async () => {
+      class DatabaseService {}
+      class DuplicateDatabaseService {}
+
+      const parentModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: DuplicateDatabaseService }
+        ]
+      });
+
+      await expect(parentModule.bootstrap()).rejects.toThrow(
+        /Provider collision detected: Token 'Database' is already registered/
+      );
+    });
+
+    it('should allow overriding when the object-based provider has override: true', async () => {
+      class DatabaseService {}
+      class DuplicateDatabaseService {}
+
+      const parentModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: DuplicateDatabaseService, override: true }
+        ]
+      });
+
+      await parentModule.bootstrap();
+
+      const resolved = container.resolve('Database');
+      expect(resolved).toBeInstanceOf(DuplicateDatabaseService);
+    });
+
+    it('should allow overriding when the class-based provider has static property override = true', async () => {
+      class DatabaseService {}
+      class DuplicateDatabaseService {
+        static override = true;
+      }
+
+      const parentModule = new AppModule({
+        providers: [
+          { key: 'DuplicateDatabaseService', provide: DatabaseService },
+          DuplicateDatabaseService
+        ]
+      });
+
+      await parentModule.bootstrap();
+
+      const resolved = container.resolve('DuplicateDatabaseService');
+      expect(resolved).toBeInstanceOf(DuplicateDatabaseService);
+    });
+
+    it('should throw collision error when a class-based provider name collides without static override: true', async () => {
+      class DuplicateDatabaseService {}
+
+      const parentModule = new AppModule({
+        providers: [
+          { key: 'DuplicateDatabaseService', provide: class {} },
+          DuplicateDatabaseService
+        ]
+      });
+
+      await expect(parentModule.bootstrap()).rejects.toThrow(
+        /Provider collision detected: Token 'DuplicateDatabaseService' is already registered/
+      );
+    });
   });
 });

@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, CircularDependencyError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -135,5 +135,143 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('AppModule Circular Dependency Detection', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should detect direct mutual imports between two module instances (instance-to-instance)', async () => {
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: []
+    });
+
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: [moduleA]
+    });
+
+    // Create the cycle by setting imports afterward
+    (moduleA.options as any).imports = [moduleB];
+
+    await expect(moduleA.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(moduleA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B'
+    );
+  });
+
+  it('should detect circular dependency between module classes (class-to-class)', async () => {
+    class ClassModuleA extends AppModule {
+      constructor() {
+        super({
+          imports: [ClassModuleB]
+        });
+      }
+    }
+
+    class ClassModuleB extends AppModule {
+      constructor() {
+        super({
+          imports: [ClassModuleA]
+        });
+      }
+    }
+
+    const root = new ClassModuleA();
+
+    await expect(root.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(root.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between ClassModuleA and ClassModuleB'
+    );
+  });
+
+  it('should detect circular dependency in mixed class and instance configurations', async () => {
+    const instanceA = new AppModule({
+      name: 'Instance A',
+      imports: []
+    });
+
+    class ClassB extends AppModule {
+      constructor() {
+        super({
+          name: 'Class B',
+          imports: [instanceA]
+        });
+      }
+    }
+
+    // Now, let's make instanceA import ClassB
+    (instanceA.options as any).imports = [ClassB];
+
+    await expect(instanceA.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(instanceA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Instance A and Class B'
+    );
+  });
+
+  it('should detect circular dependency in deep cycles (A -> B -> C -> A)', async () => {
+    class ModuleA extends AppModule {
+      constructor() {
+        super({ name: 'Module A', imports: [ModuleB] });
+      }
+    }
+    class ModuleB extends AppModule {
+      constructor() {
+        super({ name: 'Module B', imports: [ModuleC] });
+      }
+    }
+    class ModuleC extends AppModule {
+      constructor() {
+        super({ name: 'Module C', imports: [ModuleA] });
+      }
+    }
+
+    const root = new ModuleA();
+    await expect(root.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(root.bootstrap()).rejects.toThrow(
+      /Circular dependency detected between/
+    );
+  });
+
+  it('should successfully bootstrap complex non-cyclic DAG module structures without throwing', async () => {
+    // Module hierarchy:
+    //        Root
+    //       /    \
+    //     ModA   ModB
+    //       \    /
+    //        ModC
+    // (Root imports ModA and ModB; ModA and ModB both import ModC)
+    // This is a typical diamond dependency structure and has NO cycles.
+
+    class ModC extends AppModule {
+      constructor() {
+        super({ name: 'ModC' });
+      }
+    }
+
+    class ModA extends AppModule {
+      constructor() {
+        super({ name: 'ModA', imports: [ModC] });
+      }
+    }
+
+    class ModB extends AppModule {
+      constructor() {
+        super({ name: 'ModB', imports: [ModC] });
+      }
+    }
+
+    class Root extends AppModule {
+      constructor() {
+        super({ name: 'Root', imports: [ModA, ModB] });
+      }
+    }
+
+    const root = new Root();
+    const bootstrapped = await root.bootstrap();
+    expect(bootstrapped).toBe(root);
   });
 });

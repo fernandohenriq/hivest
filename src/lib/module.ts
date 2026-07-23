@@ -5,6 +5,17 @@ import { container } from 'tsyringe';
 import { EventManager } from '../event-manager';
 
 /**
+ * Custom error class thrown when a circular dependency is detected among modules
+ */
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+    Object.setPrototypeOf(this, CircularDependencyError.prototype);
+  }
+}
+
+/**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
  * @returns Normalized path string
@@ -17,6 +28,16 @@ function normalizePath(...paths: string[]): string {
       .replace(/\/+/g, '/') // Replace multiple consecutive slashes with single slash
       .replace(/\/$/, '') || '/'
   ); // Remove trailing slash, but keep root as '/'
+}
+
+/**
+ * Format module names list cleanly with commas and 'and' before the last element
+ */
+function formatModuleNames(names: string[]): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 export type AppProviderType =
@@ -64,6 +85,7 @@ export class AppModule {
 
   constructor(
     readonly options: {
+      name?: string;
       path?: string;
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
@@ -77,6 +99,13 @@ export class AppModule {
     if (options.providers) {
       this.allProviders = [...options.providers];
     }
+  }
+
+  /**
+   * Get the name of this module, fallback to constructor name if not explicitly set
+   */
+  public getModuleName(): string {
+    return this.options.name || this.constructor.name;
   }
 
   /**
@@ -366,11 +395,87 @@ export class AppModule {
   }
 
   /**
+   * Traverse imports to detect any circular dependencies and instantiate modules if necessary.
+   * This ensures a single DFS pass detects loops and handles class/instance imports cleanly.
+   */
+  private detectCircularDependencies(
+    module: AppModule | (new () => AppModule),
+    visited: Set<any> = new Set(),
+    stack: any[] = [],
+    parentChain: string[] = [],
+    instanceCache: Map<any, AppModule> = new Map()
+  ): void {
+    // Resolve class or instance
+    let targetModule: AppModule;
+    if (module instanceof AppModule) {
+      targetModule = module;
+      if (module.constructor !== AppModule) {
+        instanceCache.set(module.constructor, module);
+      }
+    } else {
+      if (instanceCache.has(module)) {
+        targetModule = instanceCache.get(module)!;
+      } else {
+        targetModule = new module();
+        instanceCache.set(module, targetModule);
+      }
+    }
+
+    // Check if we are currently visiting this target in the recursion stack
+    const index = stack.indexOf(targetModule);
+    if (index !== -1) {
+      // Loop detected! Get the modules in the loop.
+      const loopModules = stack.slice(index);
+      const loopNames = loopModules.map((m) => m.getModuleName());
+      // Append the first one to show the cycle clearly (e.g., A -> B -> A)
+      loopNames.push(targetModule.getModuleName());
+
+      const errorMsg = `Circular dependency detected between ${formatModuleNames(
+        Array.from(new Set(loopNames))
+      )}.`;
+      throw new CircularDependencyError(errorMsg);
+    }
+
+    if (visited.has(targetModule)) {
+      return;
+    }
+
+    stack.push(targetModule);
+    visited.add(targetModule);
+
+    const targetImports = targetModule.options.imports || [];
+    for (let i = 0; i < targetImports.length; i++) {
+      const imp = targetImports[i];
+      // Resolve/instantiate if it is a constructor
+      let impInstance: AppModule;
+      if (imp instanceof AppModule) {
+        impInstance = imp;
+      } else {
+        if (instanceCache.has(imp)) {
+          impInstance = instanceCache.get(imp)!;
+        } else {
+          impInstance = new imp();
+          instanceCache.set(imp, impInstance);
+        }
+        // Replace in imports list so we don't recreate it later during bootstrap
+        targetImports[i] = impInstance;
+      }
+
+      this.detectCircularDependencies(impInstance, visited, stack, [...parentChain, targetModule.getModuleName()], instanceCache);
+    }
+
+    stack.pop();
+  }
+
+  /**
    * Bootstrap the application module
    * Orchestrates the entire initialization process using multiple patterns
    */
   async bootstrap() {
     if (this.bootstrapped) return this;
+
+    // Perform circular dependency check before anything else
+    this.detectCircularDependencies(this);
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 

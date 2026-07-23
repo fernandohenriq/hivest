@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, CircularDependencyError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -135,5 +135,122 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('AppModule Circular Dependency Detection', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should throw CircularDependencyError when direct circular dependency is detected (A -> B -> A)', async () => {
+    // We create instance-based modules.
+    // Note: To set up actual circular reference at instantiation time for instance variables,
+    // we can create modules first and then mutate their imports, or use class-based imports.
+
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: []
+    });
+
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: [moduleB]
+    });
+
+    // Create the circular link: Module B imports Module A
+    moduleB.options.imports!.push(moduleA);
+
+    await expect(moduleA.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(moduleA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should throw CircularDependencyError when transient circular dependency is detected (A -> B -> C -> A)', async () => {
+    const moduleC = new AppModule({
+      name: 'Module C',
+      imports: []
+    });
+
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: [moduleC]
+    });
+
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: [moduleB]
+    });
+
+    // Create the transient circular link: Module C imports Module A
+    moduleC.options.imports!.push(moduleA);
+
+    await expect(moduleA.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(moduleA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A, Module B and Module C.'
+    );
+  });
+
+  it('should handle constructor/class-based modules with circular dependencies (A -> B -> A)', async () => {
+    // To have a class-based cycle, we can define classes that import each other
+    // Since we are defining them in the same file, we can reference them.
+    // But since JavaScript evaluation order of classes matters, we can define circular imports using a getter
+    // or by mutating the static imports of classes, or by registering imports dynamically.
+
+    class ModuleA extends AppModule {
+      constructor() {
+        super({
+          name: 'Module A',
+          imports: [ModuleB]
+        });
+      }
+    }
+
+    class ModuleB extends AppModule {
+      constructor() {
+        super({
+          name: 'Module B',
+          imports: [ModuleA]
+        });
+      }
+    }
+
+    const rootModule = new ModuleA();
+    await expect(rootModule.bootstrap()).rejects.toThrow(CircularDependencyError);
+    await expect(rootModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should NOT throw an error when modules are imported multiple times but there is no circular path (DAG structure)', async () => {
+    // A DAG structure:
+    //      Module A
+    //     /        \
+    // Module B    Module C
+    //     \        /
+    //      Module D
+
+    const moduleD = new AppModule({
+      name: 'Module D'
+    });
+
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: [moduleD]
+    });
+
+    const moduleC = new AppModule({
+      name: 'Module C',
+      imports: [moduleD]
+    });
+
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: [moduleB, moduleC]
+    });
+
+    // This should bootstrap perfectly without any error because it's a DAG, not a cycle.
+    await expect(moduleA.bootstrap()).resolves.toBe(moduleA);
   });
 });

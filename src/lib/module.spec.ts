@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, ProviderCollisionError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -114,7 +114,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'SharedService', provide: ChildOverriddenService }
+        { key: 'SharedService', provide: ChildOverriddenService, override: true }
       ]
     });
 
@@ -135,5 +135,64 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Provider Collision Detection', () => {
+    it('should throw ProviderCollisionError when a provider is registered with a token already in use without override flag', async () => {
+      const module = new AppModule({
+        providers: [
+          { key: 'DuplicateService', provide: 'first' },
+          { key: 'DuplicateService', provide: 'second' }
+        ]
+      });
+
+      await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should allow override when override: true is specified on an object provider', async () => {
+      const module = new AppModule({
+        providers: [
+          { key: 'ConfigToken', provide: 'original' },
+          { key: 'ConfigToken', provide: 'overridden', override: true }
+        ]
+      });
+
+      await module.bootstrap();
+      expect(container.resolve('ConfigToken')).toBe('overridden');
+    });
+
+    it('should allow override when a class provider has static override = true', async () => {
+      class OriginalClass {}
+      class OverriddenClass {
+        static override = true;
+      }
+
+      const module = new AppModule({
+        providers: [
+          { key: 'MyService', provide: OriginalClass },
+          { key: 'MyService', provide: OverriddenClass, override: true }
+        ]
+      });
+
+      await module.bootstrap();
+      expect(container.resolve('MyService')).toBeInstanceOf(OverriddenClass);
+    });
+
+    it('should allow override when class provider with same class name is registered with static override = true', async () => {
+      const OriginalService = class Service {};
+      const OverriddenService = class Service {
+        static override = true;
+      };
+
+      const module = new AppModule({
+        providers: [
+          OriginalService,
+          OverriddenService
+        ]
+      });
+
+      await module.bootstrap();
+      expect(container.resolve('Service')).toBeInstanceOf(OverriddenService);
+    });
   });
 });

@@ -1,7 +1,8 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
-import { container } from 'tsyringe';
+import { container, injectable } from 'tsyringe';
 import { AppModule } from './module';
+import { Injectable } from './decorators';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -33,15 +34,15 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     // Bootstrap the parent module
     await parentModule.bootstrap();
 
-    // Check that 'ParentService' was registered exactly once
+    // Check that ParentService constructor was registered exactly once as singleton
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === ParentService
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
-    // Check that 'ChildService' was registered exactly once
+    // Check that ChildService constructor was registered exactly once as singleton
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === ChildService
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
@@ -135,5 +136,81 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('AppModule Native Type-Based Injection', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should register class providers with both constructor token and string token pointing to same singleton', async () => {
+    @Injectable()
+    class DummyService {}
+
+    const module = new AppModule({
+      providers: [
+        DummyService
+      ]
+    });
+
+    await module.bootstrap();
+
+    // Verify it is registered under both tokens
+    const instanceFromClass = container.resolve(DummyService);
+    const instanceFromString = container.resolve<DummyService>('DummyService');
+
+    expect(instanceFromClass).toBeInstanceOf(DummyService);
+    expect(instanceFromString).toBeInstanceOf(DummyService);
+    expect(instanceFromClass).toBe(instanceFromString);
+  });
+
+  it('should register smart class providers with both constructor token and string token pointing to same singleton', async () => {
+    @Injectable()
+    class DummyService {}
+
+    const module = new AppModule({
+      providers: [
+        { key: 'CustomStringToken', provide: DummyService }
+      ]
+    });
+
+    await module.bootstrap();
+
+    const instanceFromClass = container.resolve(DummyService);
+    const instanceFromString = container.resolve<DummyService>('CustomStringToken');
+
+    expect(instanceFromClass).toBeInstanceOf(DummyService);
+    expect(instanceFromString).toBeInstanceOf(DummyService);
+    expect(instanceFromClass).toBe(instanceFromString);
+  });
+
+  it('should support native type-based constructor injection without @Inject decorator', async () => {
+    @Injectable()
+    class MyDependency {}
+
+    @Injectable()
+    class DependentService {
+      constructor(readonly dependency: MyDependency) {}
+    }
+
+    const module = new AppModule({
+      providers: [
+        MyDependency,
+        DependentService
+      ]
+    });
+
+    await module.bootstrap();
+
+    // Resolve the DependentService
+    const serviceInstance = container.resolve(DependentService);
+
+    expect(serviceInstance).toBeInstanceOf(DependentService);
+    expect(serviceInstance.dependency).toBeInstanceOf(MyDependency);
+
+    // Resolve MyDependency separately and verify it is the exact same singleton instance
+    const dependencyInstance = container.resolve(MyDependency);
+    expect(serviceInstance.dependency).toBe(dependencyInstance);
   });
 });

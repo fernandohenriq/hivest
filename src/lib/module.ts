@@ -4,6 +4,66 @@ import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+  }
+}
+
+function capitalize(str: string): string {
+  if (!str) return '';
+  return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+function formatModuleName(name: string): string {
+  if (!name) return 'Module';
+
+  if (name.startsWith('Module ')) {
+    const rest = name.slice(7);
+    return `Module ${capitalize(rest)}`;
+  }
+  if (name.startsWith('Module')) {
+    const rest = name.slice(6);
+    if (rest.length > 0) {
+      return `Module ${capitalize(rest)}`;
+    }
+    return name;
+  }
+  if (name.endsWith('Module')) {
+    const prefix = name.slice(0, -6);
+    if (prefix.length > 0) {
+      return `Module ${capitalize(prefix)}`;
+    }
+    return name;
+  }
+  if (name.endsWith('module')) {
+    const prefix = name.slice(0, -6);
+    if (prefix.length > 0) {
+      return `Module ${capitalize(prefix)}`;
+    }
+    return name;
+  }
+  return `Module ${capitalize(name)}`;
+}
+
+function getModuleName(module: AppModule | (new () => AppModule)): string {
+  let name = '';
+  if (module instanceof AppModule) {
+    name = module.options.name || module.constructor.name;
+  } else if (typeof module === 'function') {
+    name = module.name;
+  }
+  if (!name || name === 'AppModule' || name === 'Function') {
+    if (module instanceof AppModule && module.options.path) {
+      name = 'Module' + module.options.path.replace(/\//g, '_');
+    } else {
+      name = 'Module';
+    }
+  }
+  return name;
+}
+
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
@@ -61,6 +121,7 @@ export class AppModule {
   private parentModule?: AppModule;
   private allProviders: AppProviderType[] = [];
   private eventManager: EventManager;
+  private resolvedImports = new Map<any, AppModule>();
 
   constructor(
     readonly options: {
@@ -68,6 +129,7 @@ export class AppModule {
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
       imports?: (AppModule | (new () => AppModule))[];
+      name?: string;
     },
   ) {
     this.app.use(express.json());
@@ -318,6 +380,54 @@ export class AppModule {
   }
 
   /**
+   * Detect circular dependencies using DFS
+   */
+  private detectCycles(
+    visiting: Set<AppModule> = new Set(),
+    visited: Set<AppModule> = new Set(),
+    pathStack: AppModule[] = [],
+  ): void {
+    if (visiting.has(this)) {
+      const index = pathStack.indexOf(this);
+      const cycleNodes = pathStack.slice(index);
+      const names = cycleNodes.map((node) => formatModuleName(getModuleName(node)));
+      const joinedNames =
+        names.length <= 2
+          ? names.join(' and ')
+          : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+      throw new CircularDependencyError(`Circular dependency detected between ${joinedNames}.`);
+    }
+
+    if (visited.has(this)) {
+      return;
+    }
+
+    visiting.add(this);
+    pathStack.push(this);
+
+    const imports = this.options.imports || [];
+    for (const imported of imports) {
+      let resolvedInstance: AppModule;
+      if (imported instanceof AppModule) {
+        resolvedInstance = imported;
+      } else {
+        if (this.resolvedImports.has(imported)) {
+          resolvedInstance = this.resolvedImports.get(imported)!;
+        } else {
+          resolvedInstance = new imported();
+          this.resolvedImports.set(imported, resolvedInstance);
+        }
+      }
+      resolvedInstance.resolvedImports = this.resolvedImports;
+      resolvedInstance.detectCycles(visiting, visited, pathStack);
+    }
+
+    pathStack.pop();
+    visiting.delete(this);
+    visited.add(this);
+  }
+
+  /**
    * Bootstrap imported modules (parent modules)
    * Uses the Composite pattern to handle module hierarchy
    */
@@ -327,8 +437,19 @@ export class AppModule {
     const importedModuleInstances: AppModule[] = [];
 
     for (const importedModule of imports) {
-      const moduleInstance =
-        importedModule instanceof AppModule ? importedModule : new importedModule();
+      let moduleInstance: AppModule;
+      if (importedModule instanceof AppModule) {
+        moduleInstance = importedModule;
+      } else {
+        if (this.resolvedImports.has(importedModule)) {
+          moduleInstance = this.resolvedImports.get(importedModule)!;
+        } else {
+          moduleInstance = new importedModule();
+          this.resolvedImports.set(importedModule, moduleInstance);
+        }
+      }
+
+      moduleInstance.resolvedImports = this.resolvedImports;
 
       // Set this as parent for the imported module (Composite pattern)
       moduleInstance.parentModule = this;
@@ -371,6 +492,11 @@ export class AppModule {
    */
   async bootstrap() {
     if (this.bootstrapped) return this;
+
+    // Run cycle detection ONLY if we are the root module (parentModule not set yet)
+    if (!this.parentModule) {
+      this.detectCycles();
+    }
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 

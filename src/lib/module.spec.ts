@@ -137,3 +137,99 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     expect(provider.provide).toBe(ChildOverriddenService);
   });
 });
+
+describe('AppModule Circular Dependency Detection', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should detect circular dependency between two modules (A -> B -> A)', async () => {
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: []
+    });
+
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: [moduleB]
+    });
+
+    // Make them import each other mutually
+    moduleB.options.imports!.push(moduleA);
+
+    await expect(moduleA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should detect circular dependency with constructor classes (A -> B -> A)', async () => {
+    class ModuleA extends AppModule {
+      constructor() {
+        super({
+          name: 'Module A',
+          imports: [ModuleB]
+        });
+      }
+    }
+
+    class ModuleB extends AppModule {
+      constructor() {
+        super({
+          name: 'Module B',
+          imports: [ModuleA]
+        });
+      }
+    }
+
+    const appModule = new AppModule({
+      name: 'Root',
+      imports: [ModuleA]
+    });
+
+    await expect(appModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should detect deeper circular dependencies (A -> B -> C -> A)', async () => {
+    const moduleC = new AppModule({
+      name: 'Module C',
+      imports: []
+    });
+
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: [moduleC]
+    });
+
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: [moduleB]
+    });
+
+    moduleC.options.imports!.push(moduleA);
+
+    await expect(moduleA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A, Module B and Module C.'
+    );
+  });
+
+  it('should bootstrap successfully when there are no circular dependencies', async () => {
+    const moduleC = new AppModule({
+      name: 'Module C',
+      imports: []
+    });
+
+    const moduleB = new AppModule({
+      name: 'Module B',
+      imports: [moduleC]
+    });
+
+    const moduleA = new AppModule({
+      name: 'Module A',
+      imports: [moduleB, moduleC]
+    });
+
+    await expect(moduleA.bootstrap()).resolves.toBe(moduleA);
+  });
+});

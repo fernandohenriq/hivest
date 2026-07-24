@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
+import { ProviderCollisionError } from './types';
 
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
@@ -20,9 +21,9 @@ function normalizePath(...paths: string[]): string {
 }
 
 export type AppProviderType =
-  | { key: string; provide: any }
-  | { key: string; useValue: any }
-  | (new (...args: any[]) => any);
+  | { key: string; provide: any; override?: boolean }
+  | { key: string; useValue: any; override?: boolean }
+  | (new (...args: any[]) => any) & { override?: boolean };
 
 function getProviderKey(provider: AppProviderType): string {
   if (provider instanceof Function) {
@@ -134,6 +135,27 @@ export class AppModule {
    * Supports class providers, value providers, and smart providers
    */
   private registerProvider(provider: AppProviderType): void {
+    const key = getProviderKey(provider);
+
+    if (container.isRegistered(key)) {
+      let isOverride = false;
+      if (provider instanceof Function) {
+        isOverride = (provider as any).override === true;
+      } else {
+        isOverride =
+          provider.override === true ||
+          ('provide' in provider &&
+            provider.provide instanceof Function &&
+            (provider.provide as any).override === true);
+      }
+
+      if (!isOverride) {
+        throw new ProviderCollisionError(
+          `Provider collision: Token '${key}' is already registered. If you want to overwrite it, use 'override: true' or set static override = true.`
+        );
+      }
+    }
+
     if (provider instanceof Function) {
       // Class provider - register as singleton
       container.registerSingleton(provider.name, provider);

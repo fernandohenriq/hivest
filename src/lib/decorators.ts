@@ -7,7 +7,8 @@ export function Injectable() {
 
 export function Register(token: string) {
   return (target: new (...args: any[]) => any) => {
-    container.registerSingleton(token, target);
+    container.registerSingleton(target, target);
+    container.register(token, { useToken: target });
     return target;
   };
 }

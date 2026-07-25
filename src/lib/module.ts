@@ -4,6 +4,75 @@ import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+    Object.setPrototypeOf(this, CircularDependencyError.prototype);
+  }
+}
+
+function getModuleName(module: AppModule): string {
+  const name = module.options.name || module.constructor.name;
+  if (name.startsWith('Module ')) {
+    return name;
+  }
+  if (name.startsWith('Module') && name.length > 6 && name[6] === name[6].toUpperCase()) {
+    return `Module ${name.substring(6)}`;
+  }
+  return `Module ${name}`;
+}
+
+function resolveModuleGraph(
+  module: AppModule | (new () => AppModule),
+  resolvedImports: Map<any, AppModule>,
+  visiting: Set<AppModule> = new Set(),
+  visited: Set<AppModule> = new Set(),
+  path: AppModule[] = []
+): AppModule {
+  let instance: AppModule;
+  if (module instanceof AppModule) {
+    instance = module;
+    if (module.constructor !== AppModule) {
+      resolvedImports.set(module.constructor, instance);
+    }
+  } else {
+    if (resolvedImports.has(module)) {
+      instance = resolvedImports.get(module)!;
+    } else {
+      instance = new module();
+      resolvedImports.set(module, instance);
+    }
+  }
+
+  if (visiting.has(instance)) {
+    const moduleA = path[path.length - 1];
+    const moduleB = instance;
+    const displayNameA = getModuleName(moduleA);
+    const displayNameB = getModuleName(moduleB);
+    const [first, second] = [displayNameA, displayNameB].sort();
+    throw new CircularDependencyError(`Circular dependency detected between ${first} and ${second}.`);
+  }
+
+  if (visited.has(instance)) {
+    return instance;
+  }
+
+  visiting.add(instance);
+  path.push(instance);
+
+  const imports = instance.options.imports || [];
+  for (const imp of imports) {
+    resolveModuleGraph(imp, resolvedImports, visiting, visited, path);
+  }
+
+  visiting.delete(instance);
+  path.pop();
+  visited.add(instance);
+
+  return instance;
+}
+
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
@@ -64,6 +133,7 @@ export class AppModule {
 
   constructor(
     readonly options: {
+      name?: string;
       path?: string;
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
@@ -323,12 +393,20 @@ export class AppModule {
    */
   private async bootstrapImportedModules(
     imports: (AppModule | (new () => AppModule))[],
+    resolvedImports: Map<any, AppModule>,
   ): Promise<AppModule[]> {
     const importedModuleInstances: AppModule[] = [];
 
     for (const importedModule of imports) {
-      const moduleInstance =
-        importedModule instanceof AppModule ? importedModule : new importedModule();
+      let moduleInstance: AppModule;
+      if (importedModule instanceof AppModule) {
+        moduleInstance = importedModule;
+      } else if (resolvedImports.has(importedModule)) {
+        moduleInstance = resolvedImports.get(importedModule)!;
+      } else {
+        moduleInstance = new importedModule();
+        resolvedImports.set(importedModule, moduleInstance);
+      }
 
       // Set this as parent for the imported module (Composite pattern)
       moduleInstance.parentModule = this;
@@ -342,7 +420,7 @@ export class AppModule {
       moduleInstance.registerAllProviders();
 
       // Bootstrap the imported module as a child (without re-registering providers)
-      await moduleInstance.bootstrapChild();
+      await moduleInstance.bootstrapChild(resolvedImports);
     }
 
     return importedModuleInstances;
@@ -369,8 +447,13 @@ export class AppModule {
    * Bootstrap the application module
    * Orchestrates the entire initialization process using multiple patterns
    */
-  async bootstrap() {
+  async bootstrap(resolvedImports: Map<any, AppModule> = new Map()) {
     if (this.bootstrapped) return this;
+
+    // Run cycle detection at the root level
+    if (!resolvedImports.has(this)) {
+      resolveModuleGraph(this, resolvedImports);
+    }
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 
@@ -378,7 +461,7 @@ export class AppModule {
     this.registerAllProviders();
 
     // Step 2: Bootstrap imported modules (Composite pattern)
-    const importedModuleInstances = await this.bootstrapImportedModules(imports);
+    const importedModuleInstances = await this.bootstrapImportedModules(imports, resolvedImports);
 
     // Step 3: Process local controllers FIRST (middleware should be registered before routes)
     this.processControllers(controllers, modulePath);
@@ -394,14 +477,14 @@ export class AppModule {
    * Bootstrap child modules without re-registering providers
    * This is used by child modules to avoid duplicate provider registration
    */
-  async bootstrapChild() {
+  async bootstrapChild(resolvedImports: Map<any, AppModule> = new Map()) {
     if (this.bootstrapped) return this;
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 
     // Skip provider registration for child modules since they're already registered by parent
     // Step 1: Bootstrap imported modules (Composite pattern)
-    const importedModuleInstances = await this.bootstrapImportedModules(imports);
+    const importedModuleInstances = await this.bootstrapImportedModules(imports, resolvedImports);
 
     // Step 2: Process local controllers FIRST (middleware should be registered before routes)
     this.processControllers(controllers, modulePath);

@@ -2,6 +2,8 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AppModule } from './module';
+import { Register } from './decorators';
+import { ProviderCollisionError } from './errors';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -58,7 +60,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +137,90 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Provider Collision Prevention', () => {
+    it('should throw ProviderCollisionError when registering duplicate tokens without override flag', async () => {
+      const module1 = new AppModule({
+        providers: [
+          { key: 'Database', provide: 'MongoDB' }
+        ]
+      });
+
+      const module2 = new AppModule({
+        providers: [
+          { key: 'Database', provide: 'MySQL' }
+        ]
+      });
+
+      await module1.bootstrap();
+
+      await expect(module2.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should allow overriding a provider when override flag is set to true on the provider object', async () => {
+      const module1 = new AppModule({
+        providers: [
+          { key: 'Database', provide: 'MongoDB' }
+        ]
+      });
+
+      const module2 = new AppModule({
+        providers: [
+          { key: 'Database', provide: 'MySQL', override: true }
+        ]
+      });
+
+      await module1.bootstrap();
+      await expect(module2.bootstrap()).resolves.toBeDefined();
+
+      expect(container.resolve('Database')).toBe('MySQL');
+    });
+
+    it('should allow overriding a provider when static override = true is defined on the class provider', async () => {
+      class OriginalService {}
+      class OverriddenService {
+        static override = true;
+      }
+
+      const module1 = new AppModule({
+        providers: [
+          { key: 'Service', provide: OriginalService }
+        ]
+      });
+
+      const module2 = new AppModule({
+        providers: [
+          { key: 'Service', provide: OverriddenService }
+        ]
+      });
+
+      await module1.bootstrap();
+      await expect(module2.bootstrap()).resolves.toBeDefined();
+
+      expect(container.resolve('Service')).toBeInstanceOf(OverriddenService);
+    });
+
+    it('should throw ProviderCollisionError in @Register decorator when token is already registered without override', () => {
+      container.registerInstance('TokenDecorator', 'InitialValue');
+
+      expect(() => {
+        @Register('TokenDecorator')
+        class TestClass {}
+      }).toThrow(ProviderCollisionError);
+    });
+
+    it('should allow overriding in @Register decorator when static override = true is defined on the class', () => {
+      container.registerInstance('TokenDecoratorWithOverride', 'InitialValue');
+
+      expect(() => {
+        @Register('TokenDecoratorWithOverride')
+        class TestClassWithOverride {
+          static override = true;
+        }
+      }).not.toThrow();
+
+      expect(container.resolve('TokenDecoratorWithOverride')).toBeDefined();
+    });
   });
 });

@@ -2,6 +2,7 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AppModule } from './module';
+import { Injectable, Register } from './decorators';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -13,6 +14,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
   it('should register each provider exactly once when bootstrapping a module hierarchy', async () => {
     // Spy on tsyringe container registration methods
     const registerSingletonSpy = jest.spyOn(container, 'registerSingleton');
+    const registerSpy = jest.spyOn(container, 'register');
 
     class ParentService {}
     class ChildService {}
@@ -33,17 +35,27 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     // Bootstrap the parent module
     await parentModule.bootstrap();
 
-    // Check that 'ParentService' was registered exactly once
+    // Check that class constructors were registered exactly once as singletons
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === ParentService
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
-    // Check that 'ChildService' was registered exactly once
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === ChildService
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
+
+    // Check that string tokens were registered as redirects exactly once
+    const parentServiceRedirectRegistrations = registerSpy.mock.calls.filter(
+      (args: any[]) => args[0] === 'ParentService' && args[1]?.useToken === ParentService
+    );
+    expect(parentServiceRedirectRegistrations.length).toBe(1);
+
+    const childServiceRedirectRegistrations = registerSpy.mock.calls.filter(
+      (args: any[]) => args[0] === 'ChildService' && args[1]?.useToken === ChildService
+    );
+    expect(childServiceRedirectRegistrations.length).toBe(1);
 
     // Verify resolving works
     const parentInstance = container.resolve('ParentService');
@@ -135,5 +147,96 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('Native Type-Based Dependency Injection', () => {
+  beforeEach(() => {
+    // Clear all tsyringe registrations to start fresh
+    container.reset();
+    jest.restoreAllMocks();
+  });
+
+  it('should resolve dependencies natively using class constructors as tokens without @Inject', async () => {
+    @Injectable()
+    class LoggingService {
+      log(msg: string) { return `Log: ${msg}`; }
+    }
+
+    @Injectable()
+    class TaskService {
+      constructor(readonly logger: LoggingService) {}
+    }
+
+    // Create and bootstrap the module with the class providers
+    const myModule = new AppModule({
+      providers: [
+        LoggingService,
+        TaskService,
+      ],
+    });
+
+    await myModule.bootstrap();
+
+    // Resolve the TaskService
+    const taskService = container.resolve(TaskService);
+    expect(taskService).toBeInstanceOf(TaskService);
+    expect(taskService.logger).toBeInstanceOf(LoggingService);
+    expect(taskService.logger.log('hello')).toBe('Log: hello');
+  });
+
+  it('should resolve the same singleton instance when using constructor token and string token', async () => {
+    @Injectable()
+    class DatabaseService {}
+
+    const myModule = new AppModule({
+      providers: [
+        DatabaseService,
+      ],
+    });
+
+    await myModule.bootstrap();
+
+    // Resolve via class constructor
+    const instanceByConstructor = container.resolve(DatabaseService);
+
+    // Resolve via string token (provider.name)
+    const instanceByString = container.resolve<DatabaseService>('DatabaseService');
+
+    expect(instanceByConstructor).toBeInstanceOf(DatabaseService);
+    expect(instanceByString).toBeInstanceOf(DatabaseService);
+    expect(instanceByConstructor).toBe(instanceByString); // Identical singleton reference
+  });
+
+  it('should support smart providers registering class constructors as both constructor and string token', async () => {
+    @Injectable()
+    class CustomService {}
+
+    const myModule = new AppModule({
+      providers: [
+        { key: 'CustomServiceAlias', provide: CustomService },
+      ],
+    });
+
+    await myModule.bootstrap();
+
+    const instanceByConstructor = container.resolve(CustomService);
+    const instanceByString = container.resolve<CustomService>('CustomServiceAlias');
+
+    expect(instanceByConstructor).toBeInstanceOf(CustomService);
+    expect(instanceByString).toBeInstanceOf(CustomService);
+    expect(instanceByConstructor).toBe(instanceByString);
+  });
+
+  it('should support @Register decorator registering class constructor and string token', () => {
+    @Register('RegisteredServiceAlias')
+    class RegisteredService {}
+
+    const instanceByConstructor = container.resolve(RegisteredService);
+    const instanceByString = container.resolve<RegisteredService>('RegisteredServiceAlias');
+
+    expect(instanceByConstructor).toBeInstanceOf(RegisteredService);
+    expect(instanceByString).toBeInstanceOf(RegisteredService);
+    expect(instanceByConstructor).toBe(instanceByString);
   });
 });

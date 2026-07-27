@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
+import { ProviderCollisionError } from './errors';
 
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
@@ -20,8 +21,8 @@ function normalizePath(...paths: string[]): string {
 }
 
 export type AppProviderType =
-  | { key: string; provide: any }
-  | { key: string; useValue: any }
+  | { key: string; provide: any; override?: boolean }
+  | { key: string; useValue: any; override?: boolean }
   | (new (...args: any[]) => any);
 
 function getProviderKey(provider: AppProviderType): string {
@@ -134,6 +135,24 @@ export class AppModule {
    * Supports class providers, value providers, and smart providers
    */
   private registerProvider(provider: AppProviderType): void {
+    const key = getProviderKey(provider);
+
+    // Check for provider collision
+    if (container.isRegistered(key)) {
+      let isOverride = false;
+      if (provider instanceof Function) {
+        isOverride = (provider as any).override === true;
+      } else {
+        isOverride = (provider as any).override === true;
+        if (!isOverride && 'provide' in provider && provider.provide instanceof Function) {
+          isOverride = (provider.provide as any).override === true;
+        }
+      }
+      if (!isOverride) {
+        throw new ProviderCollisionError(key);
+      }
+    }
+
     if (provider instanceof Function) {
       // Class provider - register as singleton
       container.registerSingleton(provider.name, provider);

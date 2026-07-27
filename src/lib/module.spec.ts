@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -114,7 +114,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'SharedService', provide: ChildOverriddenService }
+        { key: 'SharedService', provide: ChildOverriddenService, override: true }
       ]
     });
 
@@ -135,5 +135,84 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Token Collision Prevention', () => {
+    it('should throw ProviderCollisionError if registering the same token twice', async () => {
+      class DatabaseService {}
+      class OtherDatabaseService {}
+
+      const appModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: OtherDatabaseService }
+        ]
+      });
+
+      await expect(appModule.bootstrap()).rejects.toThrow(
+        'Provider collision detected for token: "Database". If you want to intentionally overwrite this provider, set "override: true".'
+      );
+    });
+
+    it('should allow overriding when override flag is true on smart/value providers', async () => {
+      class DatabaseService {}
+      class OtherDatabaseService {}
+
+      const appModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: OtherDatabaseService, override: true }
+        ]
+      });
+
+      await appModule.bootstrap();
+      const resolved = container.resolve('Database');
+      expect(resolved).toBeInstanceOf(OtherDatabaseService);
+    });
+
+    it('should allow overriding when override flag is true on custom class providers (static field)', async () => {
+      class DatabaseService {}
+      class OverrideDatabaseService {
+        static override = true;
+      }
+
+      const appModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: OverrideDatabaseService }
+        ]
+      });
+
+      await appModule.bootstrap();
+      const resolved = container.resolve('Database');
+      expect(resolved).toBeInstanceOf(OverrideDatabaseService);
+    });
+
+    it('should throw ProviderCollisionError if using @Register decorator on duplicate tokens', () => {
+      const { Register } = require('./decorators');
+
+      @Register('SomeToken')
+      class First {}
+
+      expect(() => {
+        @Register('SomeToken')
+        class Second {}
+      }).toThrow('Provider collision detected for token: "SomeToken"');
+    });
+
+    it('should allow override when using @Register decorator if static override is true', () => {
+      const { Register } = require('./decorators');
+
+      @Register('RegisterOverrideToken')
+      class First {}
+
+      @Register('RegisterOverrideToken')
+      class Second {
+        static override = true;
+      }
+
+      const resolved = container.resolve('RegisterOverrideToken');
+      expect(resolved).toBeInstanceOf(Second);
+    });
   });
 });

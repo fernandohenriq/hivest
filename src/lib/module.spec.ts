@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
+import { Injectable, Register } from './decorators';
 import { AppModule } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
@@ -33,23 +34,27 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     // Bootstrap the parent module
     await parentModule.bootstrap();
 
-    // Check that 'ParentService' was registered exactly once
+    // Check that 'ParentService' was registered exactly once under its constructor
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === ParentService
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
-    // Check that 'ChildService' was registered exactly once
+    // Check that 'ChildService' was registered exactly once under its constructor
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === ChildService
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
-    // Verify resolving works
-    const parentInstance = container.resolve('ParentService');
-    const childInstance = container.resolve('ChildService');
+    // Verify resolving works for both string tokens and constructors
+    const parentInstance = container.resolve<ParentService>('ParentService');
+    const childInstance = container.resolve<ChildService>('ChildService');
     expect(parentInstance).toBeInstanceOf(ParentService);
     expect(childInstance).toBeInstanceOf(ChildService);
+
+    // Verify that resolving by constructor also yields the exact same instance
+    expect(container.resolve(ParentService)).toBe(parentInstance);
+    expect(container.resolve(ChildService)).toBe(childInstance);
   });
 
   it('should allow a child module to override a parent provider and use the child version', async () => {
@@ -135,5 +140,46 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  it('should support simplified native constructor type injection without @Inject decorator', async () => {
+    @Injectable()
+    class DependencyService {}
+
+    @Injectable()
+    class DependentService {
+      constructor(readonly dep: DependencyService) {}
+    }
+
+    const appModule = new AppModule({
+      providers: [
+        DependencyService,
+        DependentService,
+      ],
+    });
+
+    await appModule.bootstrap();
+
+    const resolvedDependent = container.resolve(DependentService);
+    expect(resolvedDependent).toBeInstanceOf(DependentService);
+    expect(resolvedDependent.dep).toBeInstanceOf(DependencyService);
+
+    // Also verify that both the string token and constructor resolve to the exact same singleton instance
+    const resolvedDepByClass = container.resolve(DependencyService);
+    const resolvedDepByString = container.resolve('DependencyService');
+    expect(resolvedDepByClass).toBe(resolvedDepByString);
+  });
+
+  it('should support @Register decorator registering under both constructor and string token', () => {
+    const token = 'CustomServiceToken';
+
+    @Register(token)
+    class DecoratedService {}
+
+    const instanceByClass = container.resolve(DecoratedService);
+    const instanceByString = container.resolve(token);
+
+    expect(instanceByClass).toBeInstanceOf(DecoratedService);
+    expect(instanceByString).toBe(instanceByClass);
   });
 });

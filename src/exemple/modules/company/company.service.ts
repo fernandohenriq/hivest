@@ -1,9 +1,9 @@
-import { Inject, Injectable } from '../../../lib/decorators';
+import { Injectable } from '../../../lib/decorators';
 import { Company, CompanyRepoMemory } from './company.repo.memory';
 
 @Injectable()
 export class CompanyService {
-  constructor(@Inject('CompanyRepo') private readonly companyRepo: CompanyRepoMemory) {}
+  constructor(private readonly companyRepo: CompanyRepoMemory) {}
 
   async create(company: Company): Promise<Company> {
     return this.companyRepo.create(company);

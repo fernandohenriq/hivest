@@ -1,10 +1,10 @@
-import { HttpGet, HttpPost, HttpPut, Inject, Injectable } from '../../../lib/decorators';
+import { HttpGet, HttpPost, HttpPut, Injectable } from '../../../lib/decorators';
 import { Company, CompanyRepoMemory } from './company.repo.memory';
 import { CompanyService } from './company.service';
 
 @Injectable()
 export class CompanyController {
-  constructor(@Inject('CompanyService') private readonly companyService: CompanyService) {}
+  constructor(private readonly companyService: CompanyService) {}
 
   @HttpPost('/')
   async create(ctx: { req: any; res: any }): Promise<void> {

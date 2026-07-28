@@ -1,4 +1,4 @@
-import { inject, injectable } from 'tsyringe';
+import { injectable } from 'tsyringe';
 
 import { Controller, HttpGet, HttpPost } from '../../../lib/decorators';
 import { UserService } from './user.service';
@@ -7,7 +7,6 @@ import { UserService } from './user.service';
 @Controller({ path: '/auth' })
 export class AuthController {
   constructor(
-    @inject('UserService')
     readonly userService: UserService,
   ) {}
 

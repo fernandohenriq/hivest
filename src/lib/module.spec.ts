@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, CircularDependencyError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -135,5 +135,88 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Circular Dependency Detection', () => {
+    it('should detect a cycle between two instantiated modules', async () => {
+      const moduleA = new AppModule({
+        name: 'A',
+        imports: []
+      });
+      const moduleB = new AppModule({
+        name: 'B',
+        imports: [moduleA]
+      });
+      (moduleA as any).options.imports = [moduleB];
+
+      await expect(moduleA.bootstrap()).rejects.toThrow(
+        'Circular dependency detected between Module A and Module B.'
+      );
+    });
+
+    it('should detect a cycle between class-based modules', async () => {
+      class ModuleA extends AppModule {
+        constructor() {
+          super({
+            imports: [ModuleB]
+          });
+        }
+      }
+
+      class ModuleB extends AppModule {
+        constructor() {
+          super({
+            imports: [ModuleA]
+          });
+        }
+      }
+
+      const rootModule = new ModuleA();
+      await expect(rootModule.bootstrap()).rejects.toThrow(
+        'Circular dependency detected between Module A and Module B.'
+      );
+    });
+
+    it('should format custom names correctly in CircularDependencyError', async () => {
+      class CustomFirstModule extends AppModule {
+        constructor() {
+          super({
+            name: 'CustomFirst',
+            imports: [CustomSecondModule]
+          });
+        }
+      }
+
+      class CustomSecondModule extends AppModule {
+        constructor() {
+          super({
+            name: 'CustomSecond',
+            imports: [CustomFirstModule]
+          });
+        }
+      }
+
+      const rootModule = new CustomFirstModule();
+      await expect(rootModule.bootstrap()).rejects.toThrow(
+        'Circular dependency detected between Module CustomFirst and Module CustomSecond.'
+      );
+    });
+
+    it('should throw an instance of CircularDependencyError', async () => {
+      const moduleA = new AppModule({ name: 'A', imports: [] });
+      const moduleB = new AppModule({ name: 'B', imports: [moduleA] });
+      (moduleA as any).options.imports = [moduleB];
+
+      let error: any;
+      try {
+        await moduleA.bootstrap();
+      } catch (err: any) {
+        error = err;
+      }
+      expect(error).toBeDefined();
+      expect(error).toBeInstanceOf(CircularDependencyError);
+      expect(error.name).toBe('CircularDependencyError');
+      expect(error.message).toBe('Circular dependency detected between Module A and Module B.');
+    });
   });
 });

@@ -4,6 +4,14 @@ import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+    Object.setPrototypeOf(this, CircularDependencyError.prototype);
+  }
+}
+
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
@@ -61,9 +69,11 @@ export class AppModule {
   private parentModule?: AppModule;
   private allProviders: AppProviderType[] = [];
   private eventManager: EventManager;
+  private resolvedImports = new Map<any, AppModule>();
 
   constructor(
     readonly options: {
+      name?: string;
       path?: string;
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
@@ -77,6 +87,72 @@ export class AppModule {
     if (options.providers) {
       this.allProviders = [...options.providers];
     }
+  }
+
+  /**
+   * Get the formatted module name for cycle detection and error reporting
+   */
+  public getModuleName(): string {
+    let name = this.options.name || this.constructor.name;
+    if (name === 'AppModule') {
+      name = 'App';
+    }
+    if (name.startsWith('Module')) {
+      const rest = name.slice(6).trim();
+      return rest ? `Module ${rest}` : name;
+    }
+    return `Module ${name}`;
+  }
+
+  /**
+   * Resolve a module to an instance, utilizing a cache to avoid duplicate instantiation
+   */
+  private resolveModule(
+    mod: AppModule | (new () => AppModule),
+    resolvedCache: Map<any, AppModule>,
+  ): AppModule {
+    if (mod instanceof AppModule) {
+      return mod;
+    }
+    if (resolvedCache.has(mod)) {
+      return resolvedCache.get(mod)!;
+    }
+    const instance = new mod();
+    resolvedCache.set(mod, instance);
+    return instance;
+  }
+
+  /**
+   * Detect circular dependencies in the module graph using DFS
+   */
+  private detectCycles(
+    current: AppModule,
+    stack: AppModule[] = [],
+    visited: Set<AppModule> = new Set(),
+    resolvedCache: Map<any, AppModule> = new Map(),
+  ): void {
+    if (stack.includes(current)) {
+      const cycleStartIndex = stack.indexOf(current);
+      const cyclePath = [...stack.slice(cycleStartIndex), current];
+      const nameA = cyclePath[0].getModuleName();
+      const nameB = cyclePath[1].getModuleName();
+      throw new CircularDependencyError(`Circular dependency detected between ${nameA} and ${nameB}.`);
+    }
+
+    if (visited.has(current)) {
+      return;
+    }
+
+    stack.push(current);
+
+    const imports = current.options.imports || [];
+    for (const imp of imports) {
+      const importedInstance = this.resolveModule(imp, resolvedCache);
+      this.detectCycles(importedInstance, stack, visited, resolvedCache);
+    }
+
+    stack.pop();
+    visited.add(current);
   }
 
   /**
@@ -323,12 +399,22 @@ export class AppModule {
    */
   private async bootstrapImportedModules(
     imports: (AppModule | (new () => AppModule))[],
+    resolvedImports: Map<any, AppModule> = new Map(),
   ): Promise<AppModule[]> {
     const importedModuleInstances: AppModule[] = [];
 
     for (const importedModule of imports) {
-      const moduleInstance =
-        importedModule instanceof AppModule ? importedModule : new importedModule();
+      let moduleInstance: AppModule;
+      if (importedModule instanceof AppModule) {
+        moduleInstance = importedModule;
+      } else {
+        if (resolvedImports.has(importedModule)) {
+          moduleInstance = resolvedImports.get(importedModule)!;
+        } else {
+          moduleInstance = new importedModule();
+          resolvedImports.set(importedModule, moduleInstance);
+        }
+      }
 
       // Set this as parent for the imported module (Composite pattern)
       moduleInstance.parentModule = this;
@@ -342,7 +428,7 @@ export class AppModule {
       moduleInstance.registerAllProviders();
 
       // Bootstrap the imported module as a child (without re-registering providers)
-      await moduleInstance.bootstrapChild();
+      await moduleInstance.bootstrapChild(resolvedImports);
     }
 
     return importedModuleInstances;
@@ -372,13 +458,18 @@ export class AppModule {
   async bootstrap() {
     if (this.bootstrapped) return this;
 
+    // Run cycle detection before doing anything else!
+    this.resolvedImports.clear();
+    this.resolvedImports.set(this.constructor, this);
+    this.detectCycles(this, [], new Set(), this.resolvedImports);
+
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 
     // Step 1: Register all providers FIRST (including inherited ones) BEFORE any controllers are resolved
     this.registerAllProviders();
 
     // Step 2: Bootstrap imported modules (Composite pattern)
-    const importedModuleInstances = await this.bootstrapImportedModules(imports);
+    const importedModuleInstances = await this.bootstrapImportedModules(imports, this.resolvedImports);
 
     // Step 3: Process local controllers FIRST (middleware should be registered before routes)
     this.processControllers(controllers, modulePath);
@@ -394,14 +485,14 @@ export class AppModule {
    * Bootstrap child modules without re-registering providers
    * This is used by child modules to avoid duplicate provider registration
    */
-  async bootstrapChild() {
+  async bootstrapChild(resolvedImports: Map<any, AppModule> = new Map()) {
     if (this.bootstrapped) return this;
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 
     // Skip provider registration for child modules since they're already registered by parent
     // Step 1: Bootstrap imported modules (Composite pattern)
-    const importedModuleInstances = await this.bootstrapImportedModules(imports);
+    const importedModuleInstances = await this.bootstrapImportedModules(imports, resolvedImports);
 
     // Step 2: Process local controllers FIRST (middleware should be registered before routes)
     this.processControllers(controllers, modulePath);

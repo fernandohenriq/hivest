@@ -2,6 +2,8 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AppModule } from './module';
+import { ProviderCollisionError } from './errors';
+import { Register } from './decorators';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -58,7 +60,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +137,90 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('Provider Collision Prevention', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should throw ProviderCollisionError when a provider is registered with an existing token/key', async () => {
+    class ServiceA {}
+    class ServiceB {}
+
+    const module = new AppModule({
+      providers: [
+        { key: 'DuplicateToken', provide: ServiceA },
+        { key: 'DuplicateToken', provide: ServiceB }
+      ]
+    });
+
+    await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow override when override: true is explicitly specified on object-based provider', async () => {
+    class ServiceA {}
+    class ServiceB {}
+
+    const module = new AppModule({
+      providers: [
+        { key: 'DuplicateToken', provide: ServiceA },
+        { key: 'DuplicateToken', provide: ServiceB, override: true }
+      ]
+    });
+
+    await expect(module.bootstrap()).resolves.toBe(module);
+    const resolved = container.resolve('DuplicateToken');
+    expect(resolved).toBeInstanceOf(ServiceB);
+  });
+
+  it('should throw ProviderCollisionError when a class provider name collides without override', async () => {
+    class DuplicateClass {}
+    // Register the class name first
+    container.registerSingleton('DuplicateClass', class Dummy {});
+
+    const module = new AppModule({
+      providers: [DuplicateClass]
+    });
+
+    await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow override when static override = true is specified on class-based provider', async () => {
+    class DuplicateClass {
+      static override = true;
+    }
+    // Register the class name first
+    container.registerSingleton('DuplicateClass', class Dummy {});
+
+    const module = new AppModule({
+      providers: [DuplicateClass]
+    });
+
+    await expect(module.bootstrap()).resolves.toBe(module);
+    const resolved = container.resolve('DuplicateClass');
+    expect(resolved).toBeInstanceOf(DuplicateClass);
+  });
+
+  it('should throw ProviderCollisionError when @Register decorator is used on an already registered token', () => {
+    container.registerSingleton('DecoratedToken', class Dummy {});
+
+    expect(() => {
+      @Register('DecoratedToken')
+      class MyClass {}
+    }).toThrow(ProviderCollisionError);
+  });
+
+  it('should allow @Register on already registered token if class has static override = true', () => {
+    container.registerSingleton('DecoratedToken', class Dummy {});
+
+    @Register('DecoratedToken')
+    class MyClass {
+      static override = true;
+    }
+
+    const resolved = container.resolve('DecoratedToken');
+    expect(resolved).toBeInstanceOf(MyClass);
   });
 });

@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +135,68 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('Provider Collision Safety', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should throw ProviderCollisionError when registering duplicate value provider keys without override flag', async () => {
+    const module = new AppModule({
+      providers: [
+        { key: 'Database', useValue: 'FirstDatabase' },
+        { key: 'Database', useValue: 'SecondDatabase' },
+      ],
+    });
+
+    const { ProviderCollisionError } = require('./module');
+    await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow overriding when registering duplicate provider keys with override flag', async () => {
+    const module = new AppModule({
+      providers: [
+        { key: 'Database', useValue: 'FirstDatabase' },
+        { key: 'Database', useValue: 'SecondDatabase', override: true },
+      ],
+    });
+
+    await module.bootstrap();
+    expect(container.resolve('Database')).toBe('SecondDatabase');
+  });
+
+  it('should throw ProviderCollisionError for duplicate class provider names without override flag', async () => {
+    class SomeService {}
+    class AnotherService {}
+
+    // Registering under same class constructor name or registering class constructor directly
+    // Let's check class provider registration
+    const module = new AppModule({
+      providers: [
+        SomeService,
+        { key: 'SomeService', provide: AnotherService } // collision with SomeService class name
+      ]
+    });
+
+    const { ProviderCollisionError } = require('./module');
+    await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow overriding with class provider using static override flag', async () => {
+    class SomeService {
+      static override = true;
+    }
+
+    const module = new AppModule({
+      providers: [
+        { key: 'SomeService', useValue: 'Original' },
+        SomeService,
+      ],
+    });
+
+    await module.bootstrap();
+    expect(container.resolve('SomeService')).toBeInstanceOf(SomeService);
   });
 });

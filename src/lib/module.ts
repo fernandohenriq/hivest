@@ -4,6 +4,14 @@ import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+    Object.setPrototypeOf(this, CircularDependencyError.prototype);
+  }
+}
+
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
@@ -17,6 +25,23 @@ function normalizePath(...paths: string[]): string {
       .replace(/\/+/g, '/') // Replace multiple consecutive slashes with single slash
       .replace(/\/$/, '') || '/'
   ); // Remove trailing slash, but keep root as '/'
+}
+
+function getModuleName(module: AppModule | (new () => AppModule)): string {
+  if (module instanceof AppModule) {
+    return module.options?.name || module.constructor.name;
+  }
+  if (typeof module === 'function') {
+    return module.name;
+  }
+  return 'UnknownModule';
+}
+
+function formatModuleName(name: string): string {
+  if (name.startsWith('Module')) {
+    return name;
+  }
+  return `Module ${name}`;
 }
 
 export type AppProviderType =
@@ -64,6 +89,7 @@ export class AppModule {
 
   constructor(
     readonly options: {
+      name?: string;
       path?: string;
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
@@ -323,12 +349,22 @@ export class AppModule {
    */
   private async bootstrapImportedModules(
     imports: (AppModule | (new () => AppModule))[],
+    resolvedImports: Map<any, AppModule>,
   ): Promise<AppModule[]> {
     const importedModuleInstances: AppModule[] = [];
 
     for (const importedModule of imports) {
-      const moduleInstance =
-        importedModule instanceof AppModule ? importedModule : new importedModule();
+      let moduleInstance: AppModule;
+      if (importedModule instanceof AppModule) {
+        moduleInstance = importedModule;
+      } else {
+        if (resolvedImports.has(importedModule)) {
+          moduleInstance = resolvedImports.get(importedModule)!;
+        } else {
+          moduleInstance = new importedModule();
+          resolvedImports.set(importedModule, moduleInstance);
+        }
+      }
 
       // Set this as parent for the imported module (Composite pattern)
       moduleInstance.parentModule = this;
@@ -342,7 +378,7 @@ export class AppModule {
       moduleInstance.registerAllProviders();
 
       // Bootstrap the imported module as a child (without re-registering providers)
-      await moduleInstance.bootstrapChild();
+      await moduleInstance.bootstrapChild(resolvedImports);
     }
 
     return importedModuleInstances;
@@ -366,11 +402,69 @@ export class AppModule {
   }
 
   /**
+   * Detect circular dependencies in the module hierarchy
+   */
+  public detectCircularDependencies(resolvedImports: Map<any, AppModule> = new Map()): void {
+    const visiting = new Set<any>();
+    const visited = new Set<any>();
+
+    // Register root module in resolvedImports
+    resolvedImports.set(this.constructor, this);
+    resolvedImports.set(this, this);
+
+    const dfs = (moduleKey: any, currentInstance: AppModule) => {
+      visiting.add(moduleKey);
+      visiting.add(currentInstance);
+
+      const imports = currentInstance.options.imports || [];
+      for (const importedModule of imports) {
+        let importedInstance: AppModule;
+        let importedKey: any;
+
+        if (importedModule instanceof AppModule) {
+          importedInstance = importedModule;
+          importedKey = importedModule;
+        } else {
+          importedKey = importedModule;
+          if (resolvedImports.has(importedKey)) {
+            importedInstance = resolvedImports.get(importedKey)!;
+          } else {
+            importedInstance = new importedModule();
+            resolvedImports.set(importedKey, importedInstance);
+          }
+        }
+
+        if (visiting.has(importedKey) || visiting.has(importedInstance)) {
+          const nameA = formatModuleName(getModuleName(importedInstance));
+          const nameB = formatModuleName(getModuleName(currentInstance));
+          throw new CircularDependencyError(`Circular dependency detected between ${nameA} and ${nameB}.`);
+        }
+
+        if (!visited.has(importedKey) && !visited.has(importedInstance)) {
+          dfs(importedKey, importedInstance);
+        }
+      }
+
+      visiting.delete(moduleKey);
+      visiting.delete(currentInstance);
+      visited.add(moduleKey);
+      visited.add(currentInstance);
+    };
+
+    dfs(this.constructor, this);
+  }
+
+  /**
    * Bootstrap the application module
    * Orchestrates the entire initialization process using multiple patterns
    */
-  async bootstrap() {
+  async bootstrap(resolvedImports: Map<any, AppModule> = new Map()) {
     if (this.bootstrapped) return this;
+
+    // Run cycle detection if it hasn't been run yet on the graph
+    if (resolvedImports.size === 0) {
+      this.detectCircularDependencies(resolvedImports);
+    }
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 
@@ -378,7 +472,7 @@ export class AppModule {
     this.registerAllProviders();
 
     // Step 2: Bootstrap imported modules (Composite pattern)
-    const importedModuleInstances = await this.bootstrapImportedModules(imports);
+    const importedModuleInstances = await this.bootstrapImportedModules(imports, resolvedImports);
 
     // Step 3: Process local controllers FIRST (middleware should be registered before routes)
     this.processControllers(controllers, modulePath);
@@ -394,14 +488,14 @@ export class AppModule {
    * Bootstrap child modules without re-registering providers
    * This is used by child modules to avoid duplicate provider registration
    */
-  async bootstrapChild() {
+  async bootstrapChild(resolvedImports: Map<any, AppModule> = new Map()) {
     if (this.bootstrapped) return this;
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 
     // Skip provider registration for child modules since they're already registered by parent
     // Step 1: Bootstrap imported modules (Composite pattern)
-    const importedModuleInstances = await this.bootstrapImportedModules(imports);
+    const importedModuleInstances = await this.bootstrapImportedModules(imports, resolvedImports);
 
     // Step 2: Process local controllers FIRST (middleware should be registered before routes)
     this.processControllers(controllers, modulePath);

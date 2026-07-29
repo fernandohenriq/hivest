@@ -33,15 +33,15 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     // Bootstrap the parent module
     await parentModule.bootstrap();
 
-    // Check that 'ParentService' was registered exactly once
+    // Check that 'ParentService' was registered exactly once as singleton under its constructor
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === ParentService
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
-    // Check that 'ChildService' was registered exactly once
+    // Check that 'ChildService' was registered exactly once as singleton under its constructor
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === ChildService
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
@@ -135,5 +135,88 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('AppModule Native Class-Based Injection and Unified Resolution', () => {
+  beforeEach(() => {
+    // Clear all tsyringe registrations to start fresh
+    container.reset();
+    jest.restoreAllMocks();
+  });
+
+  it('should register class providers under both their constructor and string token, ensuring unified singleton resolution', async () => {
+    class MyService {}
+
+    const myModule = new AppModule({
+      providers: [
+        MyService
+      ]
+    });
+
+    await myModule.bootstrap();
+
+    // Verify it can be resolved using the string token
+    const instanceFromString = container.resolve<MyService>('MyService');
+    // Verify it can be resolved using the constructor token
+    const instanceFromConstructor = container.resolve(MyService);
+
+    expect(instanceFromString).toBeInstanceOf(MyService);
+    expect(instanceFromConstructor).toBeInstanceOf(MyService);
+    // Crucial: They must be the exact same singleton instance
+    expect(instanceFromString).toBe(instanceFromConstructor);
+  });
+
+  it('should register class-based smart providers under both constructor and string token, ensuring unified singleton resolution', async () => {
+    class MySmartService {}
+
+    const myModule = new AppModule({
+      providers: [
+        { key: 'CustomServiceToken', provide: MySmartService }
+      ]
+    });
+
+    await myModule.bootstrap();
+
+    // Verify it can be resolved using the custom string token
+    const instanceFromString = container.resolve<MySmartService>('CustomServiceToken');
+    // Verify it can be resolved using the constructor token
+    const instanceFromConstructor = container.resolve(MySmartService);
+
+    expect(instanceFromString).toBeInstanceOf(MySmartService);
+    expect(instanceFromConstructor).toBeInstanceOf(MySmartService);
+    expect(instanceFromString).toBe(instanceFromConstructor);
+  });
+
+  it('should support native class-based constructor injection without @Inject decorator', async () => {
+    const { Injectable } = require('./decorators');
+
+    @Injectable()
+    class DependencyService {}
+
+    @Injectable()
+    class ConsumerService {
+      constructor(public readonly dependency: DependencyService) {}
+    }
+
+    const myModule = new AppModule({
+      providers: [
+        DependencyService,
+        ConsumerService
+      ]
+    });
+
+    await myModule.bootstrap();
+
+    // Verify that ConsumerService can be resolved and correctly has DependencyService injected
+    const consumer = container.resolve(ConsumerService);
+    expect(consumer).toBeInstanceOf(ConsumerService);
+    expect(consumer.dependency).toBeInstanceOf(DependencyService);
+
+    // Verify resolving ConsumerService by its string token also works
+    const consumerFromString = container.resolve<ConsumerService>('ConsumerService');
+    expect(consumerFromString).toBeInstanceOf(ConsumerService);
+    expect(consumerFromString.dependency).toBeInstanceOf(DependencyService);
+    expect(consumerFromString).toBe(consumer);
   });
 });

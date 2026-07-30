@@ -137,3 +137,107 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     expect(provider.provide).toBe(ChildOverriddenService);
   });
 });
+
+describe('AppModule Circular Dependency Detection', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should detect a direct circular dependency (A -> B -> A) and throw CircularDependencyError', async () => {
+    class ModuleB extends AppModule {
+      constructor() {
+        super({
+          name: 'Module B',
+          imports: [ModuleA],
+        });
+      }
+    }
+
+    class ModuleA extends AppModule {
+      constructor() {
+        super({
+          name: 'Module A',
+          imports: [ModuleB],
+        });
+      }
+    }
+
+    const appModule = new ModuleA();
+    await expect(appModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should detect a transitive circular dependency (A -> B -> C -> A) and throw CircularDependencyError', async () => {
+    class ModuleC extends AppModule {
+      constructor() {
+        super({
+          name: 'Module C',
+          imports: [ModuleA],
+        });
+      }
+    }
+
+    class ModuleB extends AppModule {
+      constructor() {
+        super({
+          name: 'Module B',
+          imports: [ModuleC],
+        });
+      }
+    }
+
+    class ModuleA extends AppModule {
+      constructor() {
+        super({
+          name: 'Module A',
+          imports: [ModuleB],
+        });
+      }
+    }
+
+    const appModule = new ModuleA();
+    await expect(appModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A, Module B and Module C.'
+    );
+  });
+
+  it('should detect a self circular dependency (A -> A) and throw CircularDependencyError', async () => {
+    class ModuleA extends AppModule {
+      constructor() {
+        super({
+          name: 'Module A',
+          imports: [ModuleA],
+        });
+      }
+    }
+
+    const appModule = new ModuleA();
+    await expect(appModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module A.'
+    );
+  });
+
+  it('should fallback to class or constructor names if custom options.name is not provided', async () => {
+    class B extends AppModule {
+      constructor() {
+        super({
+          imports: [A],
+        });
+      }
+    }
+
+    class A extends AppModule {
+      constructor() {
+        super({
+          imports: [B],
+        });
+      }
+    }
+
+    const appModule = new A();
+    await expect(appModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between A and B.'
+    );
+  });
+});

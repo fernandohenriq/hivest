@@ -1,12 +1,20 @@
 import 'reflect-metadata';
 import { container, inject, injectable } from 'tsyringe';
 
+import { ProviderCollisionError } from './errors';
+
 export function Injectable() {
   return injectable();
 }
 
 export function Register(token: string) {
-  return (target: new (...args: any[]) => any) => {
+  return <T extends new (...args: any[]) => any>(target: T): T | void => {
+    if (container.isRegistered(token)) {
+      const isOverride = (target as any).override === true;
+      if (!isOverride) {
+        throw new ProviderCollisionError(`Provider with token "${token}" is already registered.`);
+      }
+    }
     container.registerSingleton(token, target);
     return target;
   };

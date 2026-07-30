@@ -1,7 +1,9 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+
+import { Register } from './decorators';
+import { AppModule, ProviderCollisionError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -18,16 +20,12 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     class ChildService {}
 
     const childModule = new AppModule({
-      providers: [
-        { key: 'ChildService', provide: ChildService }
-      ]
+      providers: [{ key: 'ChildService', provide: ChildService }],
     });
 
     const parentModule = new AppModule({
-      providers: [
-        { key: 'ParentService', provide: ParentService }
-      ],
-      imports: [childModule]
+      providers: [{ key: 'ParentService', provide: ParentService }],
+      imports: [childModule],
     });
 
     // Bootstrap the parent module
@@ -35,13 +33,13 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     // Check that 'ParentService' was registered exactly once
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === 'ParentService',
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
     // Check that 'ChildService' was registered exactly once
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === 'ChildService',
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
@@ -57,16 +55,12 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     class ChildOverrideValue {}
 
     const childModule = new AppModule({
-      providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
-      ]
+      providers: [{ key: 'ConfigService', provide: ChildOverrideValue, override: true }],
     });
 
     const parentModule = new AppModule({
-      providers: [
-        { key: 'ConfigService', provide: ParentValue }
-      ],
-      imports: [childModule]
+      providers: [{ key: 'ConfigService', provide: ParentValue }],
+      imports: [childModule],
     });
 
     await parentModule.bootstrap();
@@ -82,16 +76,12 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     class ChildService {}
 
     const childModule = new AppModule({
-      providers: [
-        { key: 'ChildService', provide: ChildService }
-      ]
+      providers: [{ key: 'ChildService', provide: ChildService }],
     });
 
     const parentModule = new AppModule({
-      providers: [
-        { key: 'ParentService', provide: ParentService }
-      ],
-      imports: [childModule]
+      providers: [{ key: 'ParentService', provide: ParentService }],
+      imports: [childModule],
     });
 
     // In a real bootstrap, parent-child relationships are set.
@@ -113,16 +103,12 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     class ChildOverriddenService {}
 
     const childModule = new AppModule({
-      providers: [
-        { key: 'SharedService', provide: ChildOverriddenService }
-      ]
+      providers: [{ key: 'SharedService', provide: ChildOverriddenService }],
     });
 
     const parentModule = new AppModule({
-      providers: [
-        { key: 'SharedService', provide: ParentService }
-      ],
-      imports: [childModule]
+      providers: [{ key: 'SharedService', provide: ParentService }],
+      imports: [childModule],
     });
 
     (childModule as any).parentModule = parentModule;
@@ -135,5 +121,122 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Provider Collision Prevention', () => {
+    it('should throw ProviderCollisionError if registering the same class provider twice without override', async () => {
+      class TestService {}
+
+      const appModule = new AppModule({
+        providers: [TestService, TestService],
+      });
+
+      await expect(appModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should not throw if registering the same class provider twice with static override property on second', async () => {
+      class OriginalService {}
+      class OverridingService {
+        static override = true;
+      }
+      class CollisionService {}
+      class OverrideService {}
+      Object.defineProperty(OverrideService, 'name', { value: 'CollisionService' });
+      (OverrideService as any).override = true;
+
+      const appModule = new AppModule({
+        providers: [CollisionService, OverrideService],
+      });
+
+      await expect(appModule.bootstrap()).resolves.toBeDefined();
+    });
+
+    it('should throw ProviderCollisionError if registering same value provider key twice without override', async () => {
+      const appModule = new AppModule({
+        providers: [
+          { key: 'MyValue', useValue: 'first' },
+          { key: 'MyValue', useValue: 'second' },
+        ],
+      });
+
+      await expect(appModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should not throw if registering same value provider key twice with override: true', async () => {
+      const appModule = new AppModule({
+        providers: [
+          { key: 'MyValue', useValue: 'first' },
+          { key: 'MyValue', useValue: 'second', override: true },
+        ],
+      });
+
+      await expect(appModule.bootstrap()).resolves.toBeDefined();
+      expect(container.resolve('MyValue')).toBe('second');
+    });
+
+    it('should throw ProviderCollisionError if registering same smart provider key twice without override', async () => {
+      class SomeClass {}
+      const appModule = new AppModule({
+        providers: [
+          { key: 'SmartKey', provide: SomeClass },
+          { key: 'SmartKey', provide: 'someValue' },
+        ],
+      });
+
+      await expect(appModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should not throw if registering same smart provider key twice with override: true on object', async () => {
+      class SomeClass {}
+      const appModule = new AppModule({
+        providers: [
+          { key: 'SmartKey', provide: SomeClass },
+          { key: 'SmartKey', provide: 'someValue', override: true },
+        ],
+      });
+
+      await expect(appModule.bootstrap()).resolves.toBeDefined();
+      expect(container.resolve('SmartKey')).toBe('someValue');
+    });
+
+    it('should not throw if registering same smart provider key twice with static override: true on provide class', async () => {
+      class FirstClass {}
+      class SecondClass {
+        static override = true;
+      }
+      const appModule = new AppModule({
+        providers: [
+          { key: 'SmartKey', provide: FirstClass },
+          { key: 'SmartKey', provide: SecondClass },
+        ],
+      });
+
+      await expect(appModule.bootstrap()).resolves.toBeDefined();
+      expect(container.resolve('SmartKey')).toBeInstanceOf(SecondClass);
+    });
+
+    it('should throw ProviderCollisionError on @Register decorator collision without override', () => {
+      @Register('DecoratedService')
+      class FirstService {}
+
+      expect(() => {
+        @Register('DecoratedService')
+        class SecondService {}
+      }).toThrow(ProviderCollisionError);
+    });
+
+    it('should not throw on @Register decorator collision with static override = true', () => {
+      @Register('DecoratedServiceOverride')
+      class FirstService {}
+
+      expect(() => {
+        @Register('DecoratedServiceOverride')
+        class SecondService {
+          static override = true;
+        }
+      }).not.toThrow();
+
+      expect(container.resolve('DecoratedServiceOverride')).toBeInstanceOf(Object);
+    });
   });
 });

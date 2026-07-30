@@ -3,6 +3,9 @@ import 'reflect-metadata';
 import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
+import { ProviderCollisionError } from './errors';
+
+export { ProviderCollisionError };
 
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
@@ -20,9 +23,9 @@ function normalizePath(...paths: string[]): string {
 }
 
 export type AppProviderType =
-  | { key: string; provide: any }
-  | { key: string; useValue: any }
-  | (new (...args: any[]) => any);
+  | { key: string; provide: any; override?: boolean }
+  | { key: string; useValue: any; override?: boolean }
+  | ((new (...args: any[]) => any) & { override?: boolean });
 
 function getProviderKey(provider: AppProviderType): string {
   if (provider instanceof Function) {
@@ -135,20 +138,43 @@ export class AppModule {
    */
   private registerProvider(provider: AppProviderType): void {
     if (provider instanceof Function) {
+      const key = provider.name;
+      if (container.isRegistered(key)) {
+        const isOverride = (provider as any).override === true;
+        if (!isOverride) {
+          throw new ProviderCollisionError(`Provider with token "${key}" is already registered.`);
+        }
+      }
       // Class provider - register as singleton
-      container.registerSingleton(provider.name, provider);
+      container.registerSingleton(key, provider);
     } else if ('useValue' in provider) {
+      const key = provider.key;
+      if (container.isRegistered(key)) {
+        const isOverride = provider.override === true;
+        if (!isOverride) {
+          throw new ProviderCollisionError(`Provider with token "${key}" is already registered.`);
+        }
+      }
       // Value provider - register as instance
-      container.registerInstance(provider.key, provider.useValue);
+      container.registerInstance(key, provider.useValue);
     } else {
-      // Smart provider - detect if provide is a class or value
+      const key = provider.key;
       const provide = provider.provide;
+      if (container.isRegistered(key)) {
+        const isOverride =
+          provider.override === true ||
+          (provide instanceof Function && (provide as any).override === true);
+        if (!isOverride) {
+          throw new ProviderCollisionError(`Provider with token "${key}" is already registered.`);
+        }
+      }
+      // Smart provider - detect if provide is a class or value
       if (provide instanceof Function) {
         // It's a class
-        container.registerSingleton(provider.key, provide);
+        container.registerSingleton(key, provide);
       } else {
         // It's a value
-        container.registerInstance(provider.key, provide);
+        container.registerInstance(key, provide);
       }
     }
   }

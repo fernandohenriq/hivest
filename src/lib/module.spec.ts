@@ -2,6 +2,7 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AppModule } from './module';
+import { Injectable, Controller } from './decorators';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -13,6 +14,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
   it('should register each provider exactly once when bootstrapping a module hierarchy', async () => {
     // Spy on tsyringe container registration methods
     const registerSingletonSpy = jest.spyOn(container, 'registerSingleton');
+    const registerSpy = jest.spyOn(container, 'register');
 
     class ParentService {}
     class ChildService {}
@@ -33,23 +35,32 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     // Bootstrap the parent module
     await parentModule.bootstrap();
 
-    // Check that 'ParentService' was registered exactly once
+    // Check that ParentService constructor was registered exactly once
     const parentServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ParentService'
+      (args: any[]) => args[0] === ParentService
     );
     expect(parentServiceSingletonRegistrations.length).toBe(1);
 
-    // Check that 'ChildService' was registered exactly once
+    // Check that ChildService constructor was registered exactly once
     const childServiceSingletonRegistrations = registerSingletonSpy.mock.calls.filter(
-      (args: any[]) => args[0] === 'ChildService'
+      (args: any[]) => args[0] === ChildService
     );
     expect(childServiceSingletonRegistrations.length).toBe(1);
 
-    // Verify resolving works
-    const parentInstance = container.resolve('ParentService');
-    const childInstance = container.resolve('ChildService');
-    expect(parentInstance).toBeInstanceOf(ParentService);
-    expect(childInstance).toBeInstanceOf(ChildService);
+    // Check that redirects were registered correctly
+    expect(registerSpy).toHaveBeenCalledWith('ParentService', { useToken: ParentService });
+    expect(registerSpy).toHaveBeenCalledWith('ChildService', { useToken: ChildService });
+
+    // Verify resolving works for both constructor token and string token
+    const parentInstanceByConstructor = container.resolve(ParentService);
+    const parentInstanceByString = container.resolve('ParentService');
+    expect(parentInstanceByConstructor).toBeInstanceOf(ParentService);
+    expect(parentInstanceByString).toBe(parentInstanceByConstructor);
+
+    const childInstanceByConstructor = container.resolve(ChildService);
+    const childInstanceByString = container.resolve('ChildService');
+    expect(childInstanceByConstructor).toBeInstanceOf(ChildService);
+    expect(childInstanceByString).toBe(childInstanceByConstructor);
   });
 
   it('should allow a child module to override a parent provider and use the child version', async () => {
@@ -135,5 +146,50 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Native Class-Based Dependency Injection', () => {
+    it('should register a Class provider under both its class constructor and string token', async () => {
+      @Injectable()
+      class SimpleService {}
+
+      const appModule = new AppModule({
+        providers: [SimpleService],
+      });
+
+      await appModule.bootstrap();
+
+      const instanceFromClass = container.resolve(SimpleService);
+      const instanceFromString = container.resolve('SimpleService');
+
+      expect(instanceFromClass).toBeInstanceOf(SimpleService);
+      expect(instanceFromString).toBe(instanceFromClass);
+    });
+
+    it('should support native type-based constructor injection without @Inject decorator', async () => {
+      @Injectable()
+      class DependencyService {
+        getValue() {
+          return 'hello';
+        }
+      }
+
+      @Controller({ path: '/test' })
+      class MyTestController {
+        constructor(readonly dep: DependencyService) {}
+      }
+
+      const appModule = new AppModule({
+        providers: [DependencyService],
+        controllers: [MyTestController],
+      });
+
+      await appModule.bootstrap();
+
+      const controllerInstance = container.resolve(MyTestController);
+      expect(controllerInstance).toBeInstanceOf(MyTestController);
+      expect(controllerInstance.dep).toBeInstanceOf(DependencyService);
+      expect(controllerInstance.dep.getValue()).toBe('hello');
+    });
   });
 });

@@ -2,6 +2,8 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
 import { AppModule } from './module';
+import { ProviderCollisionError } from './errors';
+import { Register } from './decorators';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -58,7 +60,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +137,91 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+});
+
+describe('Provider Collision and Override Support', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should throw ProviderCollisionError when registering duplicate tokens in AppModule', async () => {
+    class FirstService {}
+    class SecondService {}
+
+    const appModule = new AppModule({
+      providers: [
+        { key: 'DuplicateService', provide: FirstService },
+        { key: 'DuplicateService', provide: SecondService },
+      ],
+    });
+
+    await expect(appModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow override when override: true is supplied for value, smart, and class-based providers', async () => {
+    class FirstClass {}
+    class SecondClass {}
+
+    // 1. Class-based provider (using class name or constructor function name as key)
+    // To collision-check function class name, we can have two different classes with the same name, or manually register.
+    // However, JS doesn't allow two class declarations of the same name in the same scope, but we can register duplicate.
+    // Let's test with a custom key first (smart and value providers)
+    const appModuleValue = new AppModule({
+      providers: [
+        { key: 'ValueService', useValue: 'first-value' },
+        { key: 'ValueService', useValue: 'second-value', override: true },
+      ],
+    });
+    await appModuleValue.bootstrap();
+    expect(container.resolve('ValueService')).toBe('second-value');
+
+    // 2. Smart provider
+    const appModuleSmart = new AppModule({
+      providers: [
+        { key: 'SmartService', provide: FirstClass },
+        { key: 'SmartService', provide: SecondClass, override: true },
+      ],
+    });
+    await appModuleSmart.bootstrap();
+    expect(container.resolve('SmartService')).toBeInstanceOf(SecondClass);
+
+    // 3. Class-based provider override where the class constructor itself is used as provider and key is class.name.
+    // Wait, let's register two classes with the same name.
+    const ClassWithSameName1 = class ConflictClass {};
+    const ClassWithSameName2 = class ConflictClass {
+      static override = true;
+    };
+
+    const appModuleClass = new AppModule({
+      providers: [
+        ClassWithSameName1,
+        ClassWithSameName2,
+      ],
+    });
+    await appModuleClass.bootstrap();
+    expect(container.resolve('ConflictClass')).toBeInstanceOf(ClassWithSameName2);
+  });
+
+  it('should throw ProviderCollisionError when registering duplicate tokens via @Register', () => {
+    @Register('DuplicateToken')
+    class One {}
+
+    expect(() => {
+      @Register('DuplicateToken')
+      class Two {}
+    }).toThrow(ProviderCollisionError);
+  });
+
+  it('should allow registration via @Register with static override = true', () => {
+    @Register('OverrideToken')
+    class Original {}
+
+    @Register('OverrideToken')
+    class Overrider {
+      static override = true;
+    }
+
+    expect(container.resolve('OverrideToken')).toBeInstanceOf(Overrider);
   });
 });

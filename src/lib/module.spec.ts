@@ -137,3 +137,79 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     expect(provider.provide).toBe(ChildOverriddenService);
   });
 });
+
+describe('AppModule Circular Dependency Detection', () => {
+  beforeEach(() => {
+    container.reset();
+  });
+
+  it('should throw CircularDependencyError when two module instances import each other directly', async () => {
+    // We create modules, but imports reference each other.
+    // To construct mutually referencing module instances directly, we can define classes or instantiate manually.
+    const moduleA = new AppModule({ name: 'Module A' });
+    const moduleB = new AppModule({ name: 'Module B' });
+
+    // Set up mutual imports
+    (moduleA.options as any).imports = [moduleB];
+    (moduleB.options as any).imports = [moduleA];
+
+    await expect(moduleA.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should throw CircularDependencyError when a circular loop is formed via class providers in imports', async () => {
+    // Two classes that import each other when instantiated
+    let moduleAClass: any;
+    let moduleBClass: any;
+
+    moduleAClass = class ModuleA extends AppModule {
+      constructor() {
+        super({
+          name: 'Module A',
+          imports: [moduleBClass],
+        });
+      }
+    };
+
+    moduleBClass = class ModuleB extends AppModule {
+      constructor() {
+        super({
+          name: 'Module B',
+          imports: [moduleAClass],
+        });
+      }
+    };
+
+    const rootModule = new moduleAClass();
+    await expect(rootModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module A and Module B.'
+    );
+  });
+
+  it('should throw CircularDependencyError with formatted names when options name is not supplied', async () => {
+    class SpecialModule extends AppModule {
+      constructor() {
+        super({ imports: [ExtraModule] });
+      }
+    }
+    class ExtraModule extends AppModule {
+      constructor() {
+        super({ imports: [SpecialModule] });
+      }
+    }
+
+    const rootModule = new SpecialModule();
+    await expect(rootModule.bootstrap()).rejects.toThrow(
+      'Circular dependency detected between Module Extra and Module Special.'
+    );
+  });
+
+  it('should successfully bootstrap deep module tree when there are no circular dependencies', async () => {
+    const childModule = new AppModule({ name: 'ChildModule' });
+    const midModule = new AppModule({ name: 'MidModule', imports: [childModule] });
+    const rootModule = new AppModule({ name: 'RootModule', imports: [midModule] });
+
+    await expect(rootModule.bootstrap()).resolves.toBe(rootModule);
+  });
+});

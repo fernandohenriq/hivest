@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, ProviderCollisionError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +135,67 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  it('should throw a ProviderCollisionError when registering a provider with an already registered token without override: true', async () => {
+    class DbService {}
+    class AnotherDbService {}
+
+    const childModule = new AppModule({
+      providers: [
+        { key: 'Database', provide: AnotherDbService }
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        { key: 'Database', provide: DbService }
+      ],
+      imports: [childModule]
+    });
+
+    await expect(parentModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should throw ProviderCollisionError when registering class providers with same name without override', async () => {
+    class DuplicateService {}
+    const DuplicateService2 = class DuplicateService {};
+
+    const childModule = new AppModule({
+      providers: [
+        DuplicateService2
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        DuplicateService
+      ],
+      imports: [childModule]
+    });
+
+    await expect(parentModule.bootstrap()).rejects.toThrow(ProviderCollisionError);
+  });
+
+  it('should allow overriding a provider with the static property override = true on a class-based provider', async () => {
+    class DuplicateService {}
+    const DuplicateService2 = class DuplicateService {
+      static override = true;
+    };
+
+    const childModule = new AppModule({
+      providers: [
+        DuplicateService2
+      ]
+    });
+
+    const parentModule = new AppModule({
+      providers: [
+        DuplicateService
+      ],
+      imports: [childModule]
+    });
+
+    await expect(parentModule.bootstrap()).resolves.toBe(parentModule);
   });
 });

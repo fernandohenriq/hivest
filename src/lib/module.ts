@@ -5,6 +5,17 @@ import { container } from 'tsyringe';
 import { EventManager } from '../event-manager';
 
 /**
+ * Error thrown when a circular dependency is detected between modules.
+ */
+export class CircularDependencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CircularDependencyError';
+    Object.setPrototypeOf(this, CircularDependencyError.prototype);
+  }
+}
+
+/**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
  * @returns Normalized path string
@@ -64,6 +75,7 @@ export class AppModule {
 
   constructor(
     readonly options: {
+      name?: string;
       path?: string;
       providers?: AppProviderType[];
       controllers?: AppControllerType[];
@@ -77,6 +89,13 @@ export class AppModule {
     if (options.providers) {
       this.allProviders = [...options.providers];
     }
+  }
+
+  /**
+   * Get the module's name
+   */
+  public getModuleName(): string {
+    return this.options.name || this.constructor.name;
   }
 
   /**
@@ -366,11 +385,70 @@ export class AppModule {
   }
 
   /**
+   * Detect circular dependencies in the module import graph
+   */
+  private detectCircularDependencies(): void {
+    const visited = new Set<AppModule>();
+    const stack: AppModule[] = [];
+    const cache = new Map<any, AppModule>();
+
+    const traverse = (curr: AppModule) => {
+      if (visited.has(curr)) {
+        return;
+      }
+      if (stack.includes(curr)) {
+        const index = stack.indexOf(curr);
+        const formatName = (name: string): string => {
+          if (name.startsWith('Module ')) {
+            return name;
+          }
+          if (name.startsWith('Module')) {
+            return name.replace(/^Module([A-Z])/, 'Module $1');
+          }
+          return `Module ${name}`;
+        };
+        const nameA = formatName(curr.getModuleName());
+        const nameB = formatName(stack[stack.length - 1].getModuleName());
+        throw new CircularDependencyError(`Circular dependency detected between ${nameA} and ${nameB}.`);
+      }
+
+      if (curr.constructor !== AppModule && !cache.has(curr.constructor)) {
+        cache.set(curr.constructor, curr);
+      }
+
+      stack.push(curr);
+      const imports = curr.options.imports || [];
+      for (const imp of imports) {
+        if (!imp) continue;
+        let impInstance: AppModule;
+        if (imp instanceof AppModule) {
+          impInstance = imp;
+        } else {
+          if (cache.has(imp)) {
+            impInstance = cache.get(imp)!;
+          } else {
+            impInstance = new imp();
+            cache.set(imp, impInstance);
+          }
+        }
+        traverse(impInstance);
+      }
+      stack.pop();
+      visited.add(curr);
+    };
+
+    traverse(this);
+  }
+
+  /**
    * Bootstrap the application module
    * Orchestrates the entire initialization process using multiple patterns
    */
   async bootstrap() {
     if (this.bootstrapped) return this;
+
+    // Run circular dependency detection before actual module bootstrapping
+    this.detectCircularDependencies();
 
     const { path: modulePath = '/', controllers = [], imports = [] } = this.options;
 

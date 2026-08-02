@@ -135,8 +135,9 @@ export class AppModule {
    */
   private registerProvider(provider: AppProviderType): void {
     if (provider instanceof Function) {
-      // Class provider - register as singleton
-      container.registerSingleton(provider.name, provider);
+      // Class provider - register as singleton under both constructor and string token (redirecting to constructor)
+      container.registerSingleton(provider, provider);
+      container.register(provider.name, { useToken: provider } as any);
     } else if ('useValue' in provider) {
       // Value provider - register as instance
       container.registerInstance(provider.key, provider.useValue);
@@ -144,8 +145,9 @@ export class AppModule {
       // Smart provider - detect if provide is a class or value
       const provide = provider.provide;
       if (provide instanceof Function) {
-        // It's a class
-        container.registerSingleton(provider.key, provide);
+        // It's a class - register under both constructor and string token (redirecting to constructor)
+        container.registerSingleton(provide, provide);
+        container.register(provider.key, { useToken: provide } as any);
       } else {
         // It's a value
         container.registerInstance(provider.key, provide);

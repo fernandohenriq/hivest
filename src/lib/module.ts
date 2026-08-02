@@ -4,6 +4,14 @@ import { container } from 'tsyringe';
 
 import { EventManager } from '../event-manager';
 
+export class ProviderCollisionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProviderCollisionError';
+    Object.setPrototypeOf(this, ProviderCollisionError.prototype);
+  }
+}
+
 /**
  * Normalize a path by removing duplicate slashes and ensuring proper format
  * @param paths - Array of path segments to join and normalize
@@ -20,8 +28,8 @@ function normalizePath(...paths: string[]): string {
 }
 
 export type AppProviderType =
-  | { key: string; provide: any }
-  | { key: string; useValue: any }
+  | { key: string; provide: any; override?: boolean }
+  | { key: string; useValue: any; override?: boolean }
   | (new (...args: any[]) => any);
 
 function getProviderKey(provider: AppProviderType): string {
@@ -134,6 +142,20 @@ export class AppModule {
    * Supports class providers, value providers, and smart providers
    */
   private registerProvider(provider: AppProviderType): void {
+    const key = provider instanceof Function ? provider.name : provider.key;
+    const isOverride =
+      (provider instanceof Function && (provider as any).override === true) ||
+      (!(provider instanceof Function) && (
+        provider.override === true ||
+        ('provide' in provider && provider.provide instanceof Function && (provider.provide as any).override === true)
+      ));
+
+    if (container.isRegistered(key) && !isOverride) {
+      throw new ProviderCollisionError(
+        `Provider collision detected: Token "${key}" is already registered in the container. Use 'override: true' if you intentionally want to override this provider.`
+      );
+    }
+
     if (provider instanceof Function) {
       // Class provider - register as singleton
       container.registerSingleton(provider.name, provider);

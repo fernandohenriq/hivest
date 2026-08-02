@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { AppModule } from './module';
+import { AppModule, ProviderCollisionError } from './module';
 
 describe('AppModule Provider Inheritance and Deduplication', () => {
   beforeEach(() => {
@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -114,7 +114,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'SharedService', provide: ChildOverriddenService }
+        { key: 'SharedService', provide: ChildOverriddenService, override: true }
       ]
     });
 
@@ -135,5 +135,96 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('Provider Collision Prevention', () => {
+    it('should throw ProviderCollisionError when registering a duplicate provider without override', async () => {
+      class DatabaseService {}
+      class MockDatabaseService {}
+
+      const module = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: MockDatabaseService }
+        ]
+      });
+
+      await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should throw ProviderCollisionError when registering a class provider with duplicate class name', async () => {
+      class DuplicateClass {}
+
+      const module = new AppModule({
+        providers: [
+          DuplicateClass,
+          DuplicateClass
+        ]
+      });
+
+      await expect(module.bootstrap()).rejects.toThrow(ProviderCollisionError);
+    });
+
+    it('should allow overriding when override: true is explicitly provided on the provider object', async () => {
+      class DatabaseService {}
+      class MockDatabaseService {}
+
+      const module = new AppModule({
+        providers: [
+          { key: 'Database', provide: DatabaseService },
+          { key: 'Database', provide: MockDatabaseService, override: true }
+        ]
+      });
+
+      await expect(module.bootstrap()).resolves.toBe(module);
+      const instance = container.resolve('Database');
+      expect(instance).toBeInstanceOf(MockDatabaseService);
+    });
+
+    it('should allow overriding when static override = true is defined on a class provider', async () => {
+      class OriginalService {}
+      class OverriddenService {
+        static override = true;
+      }
+
+      // First register original directly or via module
+      const module1 = new AppModule({
+        providers: [
+          { key: 'MyService', provide: OriginalService }
+        ]
+      });
+      await module1.bootstrap();
+
+      // Now register overriding class
+      const module2 = new AppModule({
+        providers: [
+          { key: 'MyService', provide: OverriddenService }
+        ]
+      });
+
+      await expect(module2.bootstrap()).resolves.toBe(module2);
+      const instance = container.resolve('MyService');
+      expect(instance).toBeInstanceOf(OverriddenService);
+    });
+
+    it('should allow overriding when class is registered directly and has static override', async () => {
+      class MyService {}
+      // In JS, we can create another class with name 'MyService'
+      const MyServiceOverride = (() => {
+        return class MyService {
+          static override = true;
+        };
+      })();
+
+      const module1 = new AppModule({
+        providers: [MyService]
+      });
+      await module1.bootstrap();
+
+      const module2 = new AppModule({
+        providers: [MyServiceOverride]
+      });
+      await expect(module2.bootstrap()).resolves.toBe(module2);
+    });
   });
 });

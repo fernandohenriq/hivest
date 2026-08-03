@@ -58,7 +58,7 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
 
     const childModule = new AppModule({
       providers: [
-        { key: 'ConfigService', provide: ChildOverrideValue }
+        { key: 'ConfigService', provide: ChildOverrideValue, override: true }
       ]
     });
 
@@ -135,5 +135,90 @@ describe('AppModule Provider Inheritance and Deduplication', () => {
     const provider = childAllProviders[0] as any;
     expect(provider.key).toBe('SharedService');
     expect(provider.provide).toBe(ChildOverriddenService);
+  });
+
+  describe('ProviderCollisionError validations', () => {
+    it('should throw ProviderCollisionError if two non-class providers register with the same token without override', async () => {
+      const appModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: 'MongoDB' },
+          { key: 'Database', provide: 'Postgres' }
+        ]
+      });
+
+      await expect(appModule.bootstrap()).rejects.toThrow(
+        "Provider collision detected: token 'Database' is already registered in the container. Use 'override: true' if you want to override it."
+      );
+    });
+
+    it('should NOT throw ProviderCollisionError if two non-class providers register with the same token with override: true', async () => {
+      const appModule = new AppModule({
+        providers: [
+          { key: 'Database', provide: 'MongoDB' },
+          { key: 'Database', provide: 'Postgres', override: true }
+        ]
+      });
+
+      await expect(appModule.bootstrap()).resolves.toBe(appModule);
+      expect(container.resolve('Database')).toBe('Postgres');
+    });
+
+    it('should throw ProviderCollisionError if a @Register decorated class token already exists without override', () => {
+      // Setup: register 'TestService' first
+      container.registerInstance('TestService', 'some-value');
+
+      // Attempt to register via decorator
+      const { Register } = require('./decorators');
+
+      expect(() => {
+        @Register('TestService')
+        class MyService {}
+      }).toThrow(
+        "Provider collision detected: token 'TestService' is already registered in the container. Use 'override: true' if you want to override it."
+      );
+    });
+
+    it('should NOT throw ProviderCollisionError if a @Register decorated class has static override: true', () => {
+      container.registerInstance('TestService', 'some-value');
+
+      const { Register } = require('./decorators');
+
+      @Register('TestService')
+      class MyService {
+        static override = true;
+      }
+
+      expect(container.resolve('TestService')).toBeInstanceOf(MyService);
+    });
+
+    it('should throw ProviderCollisionError if class provider registers with the same class name without override', async () => {
+      class TestService {}
+
+      const appModule = new AppModule({
+        providers: [
+          TestService,
+          TestService
+        ]
+      });
+
+      await expect(appModule.bootstrap()).rejects.toThrow(
+        "Provider collision detected: token 'TestService' is already registered in the container. Use 'override: true' if you want to override it."
+      );
+    });
+
+    it('should NOT throw ProviderCollisionError if class provider registers with the same class name with static override: true', async () => {
+      class TestService {
+        static override = true;
+      }
+
+      const appModule = new AppModule({
+        providers: [
+          TestService,
+          TestService
+        ]
+      });
+
+      await expect(appModule.bootstrap()).resolves.toBe(appModule);
+    });
   });
 });
